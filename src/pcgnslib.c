@@ -54,6 +54,7 @@ freely, subject to the following restrictions:
 #include <stdlib.h>
 #include <stdarg.h>
 #include <string.h>
+#include <stdint.h>
 
 #include "pcgnslib.h"
 #include "cgns_header.h"
@@ -94,6 +95,427 @@ enum cg_par_rw{
 };
 
 /*===== parallel IO functions =============================*/
+
+/*---------------------------------------------------------*/
+/* Writes of node data that may be filtered.
+ *
+ * With MPI-IO, HDF5 writes filtered datasets only in collective calls
+ * in which memory and file datatypes match (a conversion falls back to
+ * independent I/O, which filters forbid) and all ranks address the same
+ * datasets (otherwise chunks go to the wrong dataset and the file is
+ * corrupted). The CGNS API allows both, e.g. double data into a
+ * RealSingle array, or one zone per rank in one call: such writes are
+ * converted beforehand and split into one collective call per dataset.
+ * Other writes reach HDF5 with unchanged arguments. Reads have none of
+ * these limits and call HDF5 directly.
+ *---------------------------------------------------------*/
+
+/* bytes converted per step when gathering data for a datatype conversion */
+#define CONVERT_BLOCK_BYTES ((size_t)1 << 20)
+
+static int is_filtered(hid_t dset_id)
+{
+  hid_t dcpl = H5Dget_create_plist(dset_id);
+  int nfilters;
+  if (dcpl < 0) return 0;
+  nfilters = H5Pget_nfilters(dcpl);
+  H5Pclose(dcpl);
+  return nfilters > 0;
+}
+
+typedef struct {
+  hid_t mem_type, file_type;
+  size_t mem_size, file_size;
+  unsigned char *out;
+} convert_ctx_t;
+
+#ifdef H5_HAVE_PARALLEL_FILTERED_WRITES
+/* H5Dgather callback: convert a block in place (it is our own buffer)
+   and append it to the output */
+static herr_t convert_block(const void *block, size_t bytes, void *op_data)
+{
+  convert_ctx_t *ctx = (convert_ctx_t *)op_data;
+  size_t n = bytes / ctx->mem_size;
+  if (H5Tconvert(ctx->mem_type, ctx->file_type, n, (void *)block, NULL,
+                 H5P_DEFAULT) < 0) return -1;
+  memcpy(ctx->out, block, n * ctx->file_size);
+  ctx->out += n * ctx->file_size;
+  return 0;
+}
+#endif
+
+/* one dataset of a write, as seen by this rank */
+typedef struct {
+  hid_t dset, mem_type, mem_space, file_space;
+  const void *buf;         /* NULL: this rank writes nothing */
+  /* filled by prepare_item() */
+  hid_t w_type, w_space;
+  void *tmp;
+} transfer_item_t;
+
+/* For a write to a filtered dataset in another datatype, convert the
+   selected elements to the file datatype, so that HDF5 does not convert.
+   Conversion is done in blocks: the extra memory is the selection in the
+   file datatype plus one block. */
+static int prepare_item(transfer_item_t *it)
+{
+  convert_ctx_t ctx;
+  hssize_t nsel;
+  hsize_t n;
+  size_t block_elems, max_size;
+  void *block;
+
+  it->w_type = it->mem_type;
+  it->w_space = it->mem_space;
+  it->tmp = NULL;
+#ifndef H5_HAVE_PARALLEL_FILTERED_WRITES
+  /* no filtered datasets with MPI-IO in this HDF5 version */
+  return 0;
+#else
+  if (!is_filtered(it->dset)) return 0;
+
+  ctx.file_type = H5Dget_type(it->dset);
+  if (ctx.file_type < 0) {
+    cgi_error("cannot get the datatype of filtered data");
+    return -1;
+  }
+  if (H5Tequal(ctx.file_type, it->mem_type) > 0) {
+    H5Tclose(ctx.file_type);
+    return 0;
+  }
+  /* every rank switches to the file type, even one that writes nothing */
+  it->w_type = ctx.file_type;
+  if (it->buf == NULL) return 0;
+  nsel = H5Sget_select_npoints(it->mem_space);
+  if (nsel < 0) {
+    cgi_error("H5Sget_select_npoints() failed");
+    return -1;
+  }
+  if (nsel == 0) return 0;
+
+  ctx.mem_type = it->mem_type;
+  ctx.mem_size = H5Tget_size(it->mem_type);
+  ctx.file_size = H5Tget_size(ctx.file_type);
+  max_size = ctx.mem_size > ctx.file_size ? ctx.mem_size : ctx.file_size;
+  block_elems = CONVERT_BLOCK_BYTES / max_size;
+  if (block_elems == 0) block_elems = 1;
+  if (block_elems > (size_t)nsel) block_elems = (size_t)nsel;
+  it->tmp = malloc((size_t)nsel * ctx.file_size);
+  block = malloc(block_elems * max_size);
+  if (it->tmp == NULL || block == NULL) {
+    free(block);
+    cgi_error("malloc failed for datatype conversion of filtered data");
+    return -1;
+  }
+  ctx.out = (unsigned char *)it->tmp;
+  if (H5Dgather(it->mem_space, it->buf, it->mem_type, block_elems * ctx.mem_size,
+                block, convert_block, &ctx) < 0) {
+    free(block);
+    cgi_error("datatype conversion of filtered data failed");
+    return -1;
+  }
+  free(block);
+  /* the converted selection is contiguous in memory */
+  n = (hsize_t)nsel;
+  it->w_space = H5Screate_simple(1, &n, NULL);
+  if (it->w_space < 0) {
+    it->w_space = it->mem_space;
+    cgi_error("H5Screate_simple() failed");
+    return -1;
+  }
+  return 0;
+#endif
+}
+
+static void release_item(transfer_item_t *it)
+{
+  if (it->w_type != it->mem_type) H5Tclose(it->w_type);
+  if (it->w_space != it->mem_space) H5Sclose(it->w_space);
+  free(it->tmp);
+  it->w_type = it->mem_type;
+  it->w_space = it->mem_space;
+  it->tmp = NULL;
+}
+
+static void write_error(size_t count, const transfer_item_t *item)
+{
+  size_t k;
+  if (ctx_cgio.default_pio_mode == H5FD_MPIO_INDEPENDENT) {
+    for (k = 0; k < count; k++) {
+      if (is_filtered(item[k].dset)) {
+        cgi_error("H5Dwrite() failed: filtered data can only be written "
+                  "with collective I/O (cgp_pio_mode(CGP_COLLECTIVE))");
+        return;
+      }
+    }
+  }
+  cgi_error("H5Dwrite() failed");
+}
+
+/* FNV-1a hash of the dataset paths, in order */
+static uint64_t path_hash(size_t count, char **path)
+{
+  uint64_t h = 1469598103934665603ULL;
+  size_t k;
+  const char *c;
+  for (k = 0; k < count; k++)
+    for (c = path[k]; ; c++) {
+      h = (h ^ (unsigned char)*c) * 1099511628211ULL;
+      if (*c == '\0') break;
+    }
+  return h;
+}
+
+static int compare_paths(const void *a, const void *b)
+{
+  return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+/* logical AND of ok over all ranks */
+static int all_ok(int ok)
+{
+  int all;
+  MPI_Allreduce(&ok, &all, 1, MPI_INT, MPI_MIN, ctx_cgio.pcg_mpi_comm);
+  return all;
+}
+
+/* Ranks address different datasets and one is filtered: one
+   collective call per distinct dataset, in the same order on all ranks;
+   a rank without data for a dataset joins with an empty selection.
+   Paths are resolved from the root of the current CGNS file, so data
+   reached through a link to another file are refused here. Every rank
+   opens every dataset in that order, since metadata reads are collective,
+   and all ranks check that this succeeded before the first write. */
+static herr_t write_per_dataset(size_t count, transfer_item_t *item,
+                                char **path, hid_t plist_id)
+{
+  MPI_Comm comm = ctx_cgio.pcg_mpi_comm;
+  int nproc = ctx_cgio.pcg_mpi_comm_size, p, len = 0, total, ndist = 0, ok;
+  int *lens = NULL, *displs = NULL, *owner = NULL;
+  char *mine = NULL, *all = NULL, **dist = NULL, *c;
+  transfer_item_t *peer = NULL;
+  size_t k;
+  herr_t herr = 0, herr1;
+  hid_t root_id;
+  hsize_t one = 1;
+
+  for (k = 0; k < count; k++) len += (int)strlen(path[k]) + 1;
+  lens = malloc((size_t)nproc * sizeof(int));
+  displs = malloc((size_t)nproc * sizeof(int));
+  mine = malloc(len > 0 ? (size_t)len : 1);
+  if (!all_ok(lens != NULL && displs != NULL && mine != NULL)) goto oom;
+  for (c = mine, k = 0; k < count; k++) {
+    strcpy(c, path[k]);
+    c += strlen(path[k]) + 1;
+  }
+  MPI_Allgather(&len, 1, MPI_INT, lens, 1, MPI_INT, comm);
+  for (total = 0, p = 0; p < nproc; p++) {
+    displs[p] = total;
+    total += lens[p];
+  }
+  all = malloc(total > 0 ? (size_t)total : 1);
+  dist = malloc(((size_t)total + 1) * sizeof(char *));
+  if (!all_ok(all != NULL && dist != NULL)) goto oom;
+  MPI_Allgatherv(mine, len, MPI_CHAR, all, lens, displs, MPI_CHAR, comm);
+
+  /* distinct paths, sorted: the same sequence on every rank */
+  for (c = all; c < all + total; c += strlen(c) + 1) dist[ndist++] = c;
+  qsort(dist, (size_t)ndist, sizeof(char *), compare_paths);
+  for (p = 0, k = 0; p < ndist; p++)
+    if (k == 0 || strcmp(dist[p], dist[k-1])) dist[k++] = dist[p];
+  ndist = (int)k;
+
+  owner = malloc((ndist > 0 ? (size_t)ndist : 1) * sizeof(int));
+  peer = calloc(ndist > 0 ? (size_t)ndist : 1, sizeof(transfer_item_t));
+  if (!all_ok(owner != NULL && peer != NULL)) goto oom;
+
+  /* local item for each dataset, if any; a dataset listed twice is an error */
+  ok = 1;
+  for (p = 0; p < ndist; p++) {
+    owner[p] = -1;
+    for (k = 0; k < count; k++) {
+      if (strcmp(path[k], dist[p])) continue;
+      if (owner[p] >= 0) {
+        cgi_error("the same data array is listed twice in one call");
+        ok = 0;
+      }
+      owner[p] = (int)k;
+    }
+  }
+
+  /* open and prepare every dataset, in the same order on all ranks */
+  to_HDF_ID(cg->rootid, root_id);
+  for (p = 0; p < ndist; p++) {
+    transfer_item_t *q = &peer[p];
+    q->dset = q->w_type = q->file_space = q->w_space = H5I_INVALID_HID;
+    q->dset = H5Dopen2(root_id, dist[p], H5P_DEFAULT);
+    if (q->dset < 0) {
+      cgi_error("H5Dopen2() failed on %s (linked data are not supported "
+                "when processes write different arrays)", dist[p]);
+      ok = 0;
+      continue;
+    }
+    if (owner[p] >= 0) continue;
+    q->w_type = H5Dget_type(q->dset);
+    q->file_space = H5Dget_space(q->dset);
+    q->w_space = H5Screate_simple(1, &one, NULL);
+    if (q->w_type < 0 || q->file_space < 0 || q->w_space < 0 ||
+        H5Sselect_none(q->file_space) < 0 || H5Sselect_none(q->w_space) < 0) {
+      cgi_error("cannot prepare %s for a collective transfer", dist[p]);
+      ok = 0;
+    }
+  }
+  if (!all_ok(ok)) {
+    herr = -1;
+    goto cleanup;
+  }
+
+  for (p = 0; p < ndist; p++) {
+    transfer_item_t *it = owner[p] >= 0 ? &item[owner[p]] : &peer[p];
+    const void *wbuf = it->tmp != NULL ? it->tmp : it->buf;
+    herr1 = H5Dwrite(it->dset, it->w_type, it->w_space, it->file_space,
+                     plist_id, wbuf);
+    if (herr1 < 0 && herr >= 0) {
+      write_error(1, it);
+      herr = herr1;
+    }
+  }
+
+cleanup:
+  for (p = 0; p < ndist; p++) {
+    if (peer[p].w_space >= 0) H5Sclose(peer[p].w_space);
+    if (peer[p].file_space >= 0) H5Sclose(peer[p].file_space);
+    if (peer[p].w_type >= 0) H5Tclose(peer[p].w_type);
+    if (peer[p].dset >= 0) H5Dclose(peer[p].dset);
+  }
+  free(lens); free(displs); free(mine); free(all); free(dist);
+  free(owner); free(peer);
+  return herr;
+
+oom:
+  /* all_ok() brings all ranks here together */
+  free(lens); free(displs); free(mine); free(all); free(dist);
+  free(owner); free(peer);
+  cgi_error("malloc failed for per-dataset collective write");
+  return -1;
+}
+
+/* collective (or independent) write of count datasets, with the
+   arguments of H5Dwrite_multi() */
+static herr_t write_collective(size_t count, hid_t *dset_id,
+                               hid_t *mem_type_id, hid_t *mem_space_id,
+                               hid_t *file_space_id, hid_t plist_id,
+                               const void **buf)
+{
+  herr_t herr = 0;
+  size_t k;
+  int filtered = 0;
+  char **path = NULL;
+  transfer_item_t *item = malloc((count > 0 ? count : 1) * sizeof(transfer_item_t));
+
+  if (item == NULL) {
+    cgi_error("malloc failed for parallel write");
+    return -1;
+  }
+  for (k = 0; k < count; k++) {
+    item[k].dset = dset_id[k];
+    item[k].mem_type = mem_type_id[k];
+    item[k].mem_space = mem_space_id[k];
+    item[k].file_space = file_space_id[k];
+    item[k].buf = buf[k];
+    item[k].w_type = item[k].mem_type;
+    item[k].w_space = item[k].mem_space;
+    item[k].tmp = NULL;
+  }
+  /* writes to filtered datasets in another datatype are converted first */
+  for (k = 0; k < count && herr >= 0; k++)
+    herr = prepare_item(&item[k]);
+  for (k = 0; k < count; k++)
+    filtered |= is_filtered(item[k].dset);
+
+  /* do all ranks address the same datasets? */
+  if (ctx_cgio.default_pio_mode == H5FD_MPIO_COLLECTIVE &&
+      ctx_cgio.pcg_mpi_comm_size > 1) {
+    uint64_t local[3] = {0, 0, 0}, global[3];
+    ssize_t len;
+    path = calloc(count > 0 ? count : 1, sizeof(char *));
+    for (k = 0; path != NULL && k < count; k++) {
+      len = H5Iget_name(item[k].dset, NULL, 0);
+      path[k] = malloc(len > 0 ? (size_t)len + 1 : 1);
+      if (path[k] == NULL) break;
+      path[k][0] = '\0';
+      if (len > 0) H5Iget_name(item[k].dset, path[k], (size_t)len + 1);
+    }
+    if (path == NULL || k < count) {
+      cgi_error("malloc failed for dataset paths");
+      herr = -1;
+    }
+    /* one MPI_MAX gives max(h), ~min(h) and the OR of the flags
+       filtered (1) and error (2); h is equal on all ranks if
+       max(h) == min(h) */
+    if (herr >= 0) {
+      local[0] = path_hash(count, path) ^ (uint64_t)count;
+      local[1] = ~local[0];
+    }
+    local[2] = (uint64_t)filtered | (herr < 0 ? 2 : 0);
+    MPI_Allreduce(local, global, 3, MPI_UINT64_T, MPI_MAX, ctx_cgio.pcg_mpi_comm);
+    if (global[2] & 2) {
+      /* an error on any rank: no rank enters the collective transfer */
+      if (herr >= 0) cgi_error("parallel write failed on another process");
+      herr = -1;
+      goto done;
+    }
+    if ((global[2] & 1) && global[0] != ~global[1]) {
+      herr = write_per_dataset(count, item, path, plist_id);
+      goto done;
+    }
+  }
+  if (herr < 0) goto done;
+
+  /* all ranks address the same datasets, or nothing is filtered */
+#if HDF5_HAVE_MULTI_DATASETS
+  if (count > 1) {
+    hid_t *type = malloc(count * sizeof(hid_t)), *mspace = malloc(count * sizeof(hid_t));
+    const void **wbuf = malloc(count * sizeof(void *));
+    if (type == NULL || mspace == NULL || wbuf == NULL) {
+      cgi_error("malloc failed for multi-dataset write");
+      herr = -1;
+    }
+    else {
+      for (k = 0; k < count; k++) {
+        type[k] = item[k].w_type;
+        mspace[k] = item[k].w_space;
+        wbuf[k] = item[k].tmp != NULL ? item[k].tmp : item[k].buf;
+      }
+      herr = H5Dwrite_multi(count, dset_id, type, mspace, file_space_id,
+                            plist_id, wbuf);
+      if (herr < 0) write_error(count, item);
+    }
+    free(type); free(mspace); free(wbuf);
+    goto done;
+  }
+#endif
+  for (k = 0; k < count; k++) {
+    herr_t herr1 = H5Dwrite(item[k].dset, item[k].w_type, item[k].w_space,
+                            item[k].file_space, plist_id,
+                            item[k].tmp != NULL ? item[k].tmp : item[k].buf);
+    if (herr1 < 0 && herr >= 0) {
+      write_error(1, &item[k]);
+      herr = herr1;
+    }
+  }
+
+done:
+  for (k = 0; k < count; k++) {
+    release_item(&item[k]);
+    if (path != NULL) free(path[k]);
+  }
+  free(path);
+  free(item);
+  return herr;
+}
+
+/*---------------------------------------------------------*/
 
 static int readwrite_data_parallel(hid_t group_id, CGNS_ENUMT(DataType_t) type,
     int ndims, const cgsize_t *rmin, const cgsize_t *rmax, cg_rw_t *data, enum cg_par_rw rw_mode)
@@ -210,10 +632,8 @@ static int readwrite_data_parallel(hid_t group_id, CGNS_ENUMT(DataType_t) type,
       cgi_error("H5Dread() failed");
 
   } else {
-    herr = H5Dwrite(data_id, type_id, mem_shape_id,
-		    data_shape_id, plist_id, data[0].u.wbuf);
-    if (herr < 0)
-      cgi_error("H5Dwrite() failed");
+    herr = write_collective(1, &data_id, &type_id, &mem_shape_id,
+                            &data_shape_id, plist_id, &data[0].u.wbuf);
   }
 
   H5Pclose(plist_id);
@@ -364,10 +784,9 @@ static int readwrite_shaped_data_parallel(
         if (herr < 0)
             cgi_error("H5Dread() failed");
     } else {
-        herr = H5Dwrite(data_id, type_id, mem_shape_id,
-                        data_shape_id, plist_id, dataset[0]);
-        if (herr < 0)
-            cgi_error("H5Dwrite() failed");
+        const void *wbuf = dataset[0];
+        herr = write_collective(1, &data_id, &type_id, &mem_shape_id,
+                                &data_shape_id, plist_id, &wbuf);
     }
 
 error_4pl: H5Pclose(plist_id);
@@ -3251,35 +3670,25 @@ static int readwrite_multi_data_parallel(size_t count, hid_t *dset_id, hid_t *me
         return CG_ERROR;
     }
 
-    /* If HDF5 does not support multi-dataset APIs, then resort to doing them one-by-one */
+    if (rw_mode == CG_PAR_WRITE) {
+      herr = write_collective(count, dset_id, mem_type_id, mem_space_id,
+                              file_space_id, plist_id, data[0].u.wbuf);
+    } else {
+      /* If HDF5 does not support multi-dataset APIs, then resort to doing them one-by-one */
 #if HDF5_HAVE_MULTI_DATASETS
-    /* Read or Write the data in parallel */
-    if (rw_mode == CG_PAR_READ) {
       herr = H5Dread_multi(count, dset_id, mem_type_id, mem_space_id, file_space_id, plist_id, data[0].u.rbuf);
       if (herr < 0) {
         cgi_error("H5Dread_multi() failed");
       }
-    } else {
-      herr = H5Dwrite_multi(count, dset_id, mem_type_id, mem_space_id, file_space_id, plist_id, data[0].u.wbuf);
-      if (herr < 0) {
-        cgi_error("H5Dwrite_multi() failed");
-      }
-    }
 #else
-    for (k = 0; k < count; k++) {
-      if (rw_mode == CG_PAR_READ) {
+      for (k = 0; k < count; k++) {
         herr = H5Dread(dset_id[k], mem_type_id[k], mem_space_id[k], file_space_id[k], plist_id, data[0].u.rbuf[k]);
         if (herr < 0) {
           cgi_error("H5Dread_multi() -- pseudo -- failed");
         }
-      } else {
-        herr = H5Dwrite(dset_id[k], mem_type_id[k], mem_space_id[k], file_space_id[k], plist_id, data[0].u.wbuf[k]);
-        if (herr < 0) {
-          cgi_error("H5Dwrite_multi() -- pseudo --  failed");
-        }
       }
-    }
 #endif
+    }
 
     H5Pclose(plist_id);
     free(start);

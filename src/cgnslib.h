@@ -312,9 +312,16 @@
  * are filtered in chunks of about 1 MiB, and smaller ones are not filtered. Each
  * filter must be able to write in the HDF5 library in use, and is mandatory: if it
  * cannot be applied (e.g. invalid parameters), the dataset is not written. Note that
- * nbit, scaleoffset and some third-party filters (e.g. zfp) may be lossy. In parallel,
- * filtered datasets are written only with collective I/O.
- * See also cg_set_filter().
+ * nbit, scaleoffset and some third-party filters (e.g. zfp) may be lossy.
+ *
+ * In parallel, filtered datasets are written only with collective I/O (the default)
+ * and HDF5 1.10.2 or later. In the cgp_*_data functions, datatype conversion and
+ * calls in which processes address different arrays (e.g. one zone per process) are
+ * supported; the latter cost one collective HDF5 call per array. Serial functions
+ * used on a file opened with cgp_open() must write filtered arrays in their file
+ * datatype. HDF5 keeps all chunks that a process accesses in one call in memory, so
+ * a filtered parallel transfer needs about the size of the local data again; split
+ * very large transfers into several calls to limit this. See also cg_set_filter().
 */
 #define CG_CONFIG_HDF5_FILTER           212
 /**
