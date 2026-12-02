@@ -277,10 +277,11 @@ int main(int argc, char* argv[]) {
 
 #else
     filter = &f;
+    /* deflate takes one parameter, the compression level */
     (*filter).filter_id = CG_FILTER_DEFLATE;
-    (*filter).nparams   = (size_t)10;
-    (*filter).params    = (unsigned int *)malloc((unsigned int)((*filter).nparams)*sizeof(unsigned int));
-    (*filter).params[0] = (unsigned int)0;
+    (*filter).nparams   = 1;
+    (*filter).params    = (unsigned int *)malloc(sizeof(unsigned int));
+    (*filter).params[0] = 6;
 #endif
 
     if(hdf5_filters == 1) {

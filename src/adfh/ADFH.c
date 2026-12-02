@@ -59,8 +59,6 @@ extern cgns_io_ctx_t ctx_cgio; /* located in cgns_io.c */
 #define ADFH_USE_STRINGS
 #define ADFH_FORTRAN_INDEXING
 
-static int CompressData = -1;
-
 #define ADFH_CONFIG_DEFAULT 0
 
 #if H5_VERSION_GE(1,10,3) && !defined(H5_USE_18_API) && !defined(H5_USE_16_API)
@@ -97,10 +95,16 @@ static unsigned h5pset_elink_file_cache_size_size = ADFH_CONFIG_DEFAULT;
 static int chunk_ndim = 0;
 static hsize_t chunk_dim[ADF_MAX_DIMENSIONS];
 
-/* filter set by cg_set_filter; the parameters are a private copy */
-static H5Z_filter_t filter_id = ADFH_CONFIG_HDF5_FILTER_NONE;
-static size_t filter_nparams = 0;
-static unsigned int *filter_params = NULL;
+/* filter pipeline, in the order of application when writing: built by
+   cg_set_filter or CG_CONFIG_HDF5_COMPRESS; parameters are private copies */
+typedef struct {
+  H5Z_filter_t id;
+  unsigned int flags;   /* H5Z_FLAG_OPTIONAL or H5Z_FLAG_MANDATORY */
+  size_t nparams;
+  unsigned int *params;
+} filter_stage_t;
+static int nfilters = 0;
+static filter_stage_t filters[H5Z_MAX_NFILTERS];
 
 #define TO_UPPER( c ) ((islower(c))?(toupper(c)):(c))
 
@@ -1514,12 +1518,43 @@ static int filter_can_encode(H5Z_filter_t id)
   return (config & H5Z_FILTER_CONFIG_ENCODE_ENABLED) != 0;
 }
 
-static void clear_filter(void)
+static void clear_filters(void)
 {
-  free(filter_params);
-  filter_params = NULL;
-  filter_nparams = 0;
-  filter_id = ADFH_CONFIG_HDF5_FILTER_NONE;
+  int i;
+
+  for (i = 0; i < nfilters; i++)
+    free(filters[i].params);
+  nfilters = 0;
+}
+
+/* -----------------------------------------------------------------
+ * add a filter to the end of the pipeline; a filter already in the
+ * pipeline keeps its place and gets the new parameters
+ * ----------------------------------------------------------------- */
+
+static int add_filter(H5Z_filter_t id, unsigned int flags, size_t nparams,
+                      const unsigned int *params)
+{
+  unsigned int *copy = NULL;
+  int i;
+
+  for (i = 0; i < nfilters; i++)
+    if (filters[i].id == id) break;
+  if (i == H5Z_MAX_NFILTERS) return ADFH_ERR_INVALID_USER_DATA;
+  if (nparams > 0) {
+    copy = (unsigned int *)malloc(nparams * sizeof(unsigned int));
+    if (copy == NULL) return MEMORY_ALLOCATION_FAILED;
+    memcpy(copy, params, nparams * sizeof(unsigned int));
+  }
+  if (i < nfilters)
+    free(filters[i].params);
+  else
+    nfilters++;
+  filters[i].id = id;
+  filters[i].flags = flags;
+  filters[i].nparams = nparams;
+  filters[i].params = copy;
+  return NO_ERROR;
 }
 
 void ADFH_Configure(const int option, void *value, int *err)
@@ -1535,7 +1570,7 @@ void ADFH_Configure(const int option, void *value, int *err)
       h5pset_sieve_buf_size_size        = ADFH_CONFIG_DEFAULT;
       h5pset_elink_file_cache_size_size = ADFH_CONFIG_DEFAULT;
       chunk_ndim                        = 0;
-      clear_filter();
+      clear_filters();
 
       set_error(NO_ERROR, err);
       return;
@@ -1543,14 +1578,24 @@ void ADFH_Configure(const int option, void *value, int *err)
 
     /* Integer values - passed by value (encoded as pointer) */
     if (option == ADFH_CONFIG_COMPRESS) {
+        /* the pipeline becomes shuffle and deflate, or empty for level 0;
+           without a deflate encoder, data are written unfiltered */
         int compress = (int)((size_t)value);
-        if (compress < 0)
-            CompressData = 6;
-        else if (compress > 9)
-            CompressData = 9;
-        else
-            CompressData = compress;
-        set_error(NO_ERROR, err);
+        unsigned int level = compress < 0 ? 6 :
+                             (compress > 9 ? 9 : (unsigned int)compress);
+        int status = NO_ERROR;
+
+        clear_filters();
+        if (level > 0 && filter_can_encode(H5Z_FILTER_DEFLATE)) {
+            /* shuffle groups bytes of equal significance, which improves
+               the deflate ratio of floating-point data */
+            status = add_filter(H5Z_FILTER_SHUFFLE, H5Z_FLAG_OPTIONAL, 0, NULL);
+            if (status == NO_ERROR)
+                status = add_filter(H5Z_FILTER_DEFLATE, H5Z_FLAG_OPTIONAL,
+                                    1, &level);
+            if (status != NO_ERROR) clear_filters();
+        }
+        set_error(status, err);
     }
     else if (option == ADFH_CONFIG_CORE) {
         core_vfd = (int)((size_t)value);
@@ -1599,14 +1644,13 @@ void ADFH_Configure(const int option, void *value, int *err)
       chunk_ndim = ndim;
       set_error(NO_ERROR, err);
     }
-    /* value: a cgfilter_t, or NULL for no filter. Invalid values leave
-       the previous setting unchanged */
+    /* value: a cgfilter_t added to the pipeline, or NULL to empty it.
+       Invalid values leave the pipeline unchanged */
     else if (option == ADFH_CONFIG_HDF5_FILTER) {
       const cgfilter_t *val = (const cgfilter_t *)value;
-      unsigned int *params = NULL;
 
       if (val == NULL) {
-        clear_filter();
+        clear_filters();
         set_error(NO_ERROR, err);
         return;
       }
@@ -1618,19 +1662,10 @@ void ADFH_Configure(const int option, void *value, int *err)
         set_error(ADFH_ERR_FILTER_INVALID, err);
         return;
       }
-      if (val->nparams > 0) {
-        params = (unsigned int *)malloc(val->nparams * sizeof(unsigned int));
-        if (params == NULL) {
-          set_error(MEMORY_ALLOCATION_FAILED, err);
-          return;
-        }
-        memcpy(params, val->params, val->nparams * sizeof(unsigned int));
-      }
-      clear_filter();
-      filter_id = (H5Z_filter_t)val->filter_id;
-      filter_nparams = val->nparams;
-      filter_params = params;
-      set_error(NO_ERROR, err);
+      /* mandatory: a filter that cannot be applied, e.g. for invalid
+         parameters, is an error rather than silently unfiltered data */
+      set_error(add_filter((H5Z_filter_t)val->filter_id, H5Z_FLAG_MANDATORY,
+                           val->nparams, val->params), err);
     }
     else if (option == ADFH_CONFIG_ELINK_FILE_CACHE_SIZE) {
       h5pset_elink_file_cache_size_size = (unsigned)((size_t)value);
@@ -3175,7 +3210,7 @@ static hid_t node_data_dcpl(hid_t hid, int ndims, const hsize_t dims[],
   /* without a chunk shape, only filtered data of 64 KiB or more are
      chunked: smaller data would gain little and are mostly compact */
   if (chunk_ndim == 0 &&
-      (filter_id == ADFH_CONFIG_HDF5_FILTER_NONE || nbytes < CGNS_64KB)) {
+      (nfilters == 0 || nbytes < CGNS_64KB)) {
     if (H5Pset_layout(dcpl, H5D_CONTIGUOUS) < 0) goto error;
     return dcpl;
   }
@@ -3197,12 +3232,13 @@ static hid_t node_data_dcpl(hid_t hid, int ndims, const hsize_t dims[],
     if (chunk_bytes >= ((hsize_t)1 << 32)) goto error;
   }
   if (H5Pset_chunk(dcpl, ndims, chunk) < 0) goto error;
-  if (filter_id == ADFH_CONFIG_HDF5_FILTER_NONE) return dcpl;
+  if (nfilters == 0) return dcpl;
 
   errcode = ADFH_ERR_FILTER;
   if (!filters_allowed(hid)) goto error;
-  if (H5Pset_filter(dcpl, filter_id, H5Z_FLAG_OPTIONAL,
-                    filter_nparams, filter_params) < 0) goto error;
+  for (i = 0; i < nfilters; i++)
+    if (H5Pset_filter(dcpl, filters[i].id, filters[i].flags,
+                      filters[i].nparams, filters[i].params) < 0) goto error;
   return dcpl;
 
 error:

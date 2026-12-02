@@ -1171,10 +1171,11 @@ int cg_get_compress(int *compress)
 /**
  * \ingroup CGNSInternals
  *
- * \brief Set the HDF5 filter of the chunked datasets written next
+ * \brief Add an HDF5 filter to the pipeline of the datasets written next
  *
- * \param[in] filter HDF5 filter and its parameters; CG_FILTER_NONE disables
- *                   filtering.
+ * \param[in] filter HDF5 filter and its parameters, applied after the filters
+ *                   already added; CG_FILTER_NONE empties the pipeline.
+ *                   See #CG_CONFIG_HDF5_FILTER.
  * \return \ier
  */
 int cg_set_filter(const cgfilter_t *filter)

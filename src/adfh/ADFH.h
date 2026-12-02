@@ -190,7 +190,6 @@
 #define ADFH_CONFIG_RESET 800
 #define ADFH_CONFIG_RESET_HDF5 1
 
-#define ADFH_CONFIG_HDF5_FILTER_NONE     0
 
 /***********************************************************************
 	Prototypes for Interface Routines

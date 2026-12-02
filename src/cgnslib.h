@@ -215,8 +215,10 @@
  * \ingroup CGNSInternals_FNC_CG_CONFIG
  * \brief Sets the  compression level for data written from HDF5. The default is no compression.
  * Setting `value` to -1 will use the   default  compression  level of  6. The acceptable
- * values are 0 to 9, corresponding to gzip compression levels. **This option currently
- * does nothing, as compression has not yet been implemented.**
+ * values are 0 to 9, corresponding to gzip compression levels. A level above 0 replaces the
+ * filter pipeline (see #CG_CONFIG_HDF5_FILTER) with shuffle and deflate; 0 empties it. If
+ * the HDF5 library cannot write deflate, data are written uncompressed. These two filters
+ * are optional: a chunk that they cannot reduce is stored as it is.
 */
 #define CG_CONFIG_HDF5_COMPRESS         201
 
@@ -301,12 +303,17 @@
 #define CG_CONFIG_HDF5_CHUNK            211
 /**
  * \ingroup CGNSInternals_FNC_CG_CONFIG
- * \brief Sets the HDF5 filter of the datasets written next. `value`
- * is a `cgfilter_t` (Fortran: `CGFILTER_T`); `CG_FILTER_NONE` disables
- * filtering. Without a chunk shape (see #CG_CONFIG_HDF5_CHUNK), datasets of
- * 64 KiB or more are filtered in chunks of about 1 MiB, and smaller ones are not
- * filtered. The filter must be able to write in the HDF5 library in use. In
- * parallel, filtered datasets are written only with collective I/O.
+ * \brief Adds an HDF5 filter to the pipeline of the datasets written next.
+ * `value` is a `cgfilter_t` (Fortran: `CGFILTER_T`). Filters are applied in the
+ * order they are added; a filter already in the pipeline keeps its place and
+ * takes the new parameters; `CG_FILTER_NONE` empties the pipeline. A usual order
+ * is nbit or scaleoffset, then shuffle, then a compressor, then fletcher32.
+ * Without a chunk shape (see #CG_CONFIG_HDF5_CHUNK), datasets of 64 KiB or more
+ * are filtered in chunks of about 1 MiB, and smaller ones are not filtered. Each
+ * filter must be able to write in the HDF5 library in use, and is mandatory: if it
+ * cannot be applied (e.g. invalid parameters), the dataset is not written. Note that
+ * nbit, scaleoffset and some third-party filters (e.g. zfp) may be lossy. In parallel,
+ * filtered datasets are written only with collective I/O.
  * See also cg_set_filter().
 */
 #define CG_CONFIG_HDF5_FILTER           212
