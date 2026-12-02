@@ -4424,22 +4424,6 @@ MODULE cgns
 
 #endif
 
-INTERFACE
-  SUBROUTINE cg_set_filter_f(fltr, ier) BIND(C, NAME="cg_set_filter_f")
-    IMPORT :: cgfilter_t
-    IMPLICIT NONE
-    TYPE(cgfilter_t), INTENT(IN) :: fltr
-    INTEGER, INTENT(OUT) :: ier
-  END SUBROUTINE cg_set_filter_f
-
-  SUBROUTINE cg_set_chunk_f(chnk, ier) BIND(C, NAME="cg_set_chunk_f")
-    IMPORT :: CGSIZE_T
-    IMPLICIT NONE
-    INTEGER(CGSIZE_T), DIMENSION(*), INTENT(IN) :: chnk
-    INTEGER, INTENT(OUT) :: ier
-  END SUBROUTINE cg_set_chunk_f
-  END INTERFACE
-
   PRIVATE cg_configure_ptr, cg_configure_funptr
   PRIVATE cg_get_type_c_int, cg_get_type_c_long_long, cg_get_type_c_float, cg_get_type_c_double
 
@@ -4678,6 +4662,39 @@ CONTAINS
     ier = INT(cg_get_compress(i_cmpr))
     cmpr = INT(i_cmpr)
   END SUBROUTINE cg_get_compress_f
+
+  SUBROUTINE cg_set_chunk_f(chnk, ier)
+    IMPLICIT NONE
+    INTEGER(CGSIZE_T), DIMENSION(*), INTENT(IN) :: chnk
+    INTEGER, INTENT(OUT) :: ier
+    INTERFACE
+      INTEGER(C_INT) FUNCTION cg_set_chunk(chnk) BIND(C, name="cg_set_chunk")
+        IMPORT :: C_INT, CGSIZE_T
+        IMPLICIT NONE
+        INTEGER(CGSIZE_T), DIMENSION(*), INTENT(IN) :: chnk
+      END FUNCTION cg_set_chunk
+    END INTERFACE
+    ier = INT(cg_set_chunk(chnk))
+  END SUBROUTINE cg_set_chunk_f
+
+  SUBROUTINE cg_set_filter_f(fltr, ier)
+    IMPLICIT NONE
+    TYPE(CGFILTER_T), INTENT(IN), TARGET :: fltr
+    INTEGER, INTENT(OUT) :: ier
+    INTERFACE
+      INTEGER(C_INT) FUNCTION cg_set_filter(fltr) BIND(C, name="cg_set_filter")
+        IMPORT :: C_INT, C_PTR
+        IMPLICIT NONE
+        TYPE(C_PTR), VALUE :: fltr
+      END FUNCTION cg_set_filter
+    END INTERFACE
+    ! a filter_id of 0 (CG_FILTER_NONE) disables filtering
+    IF (fltr%filter_id .EQ. 0) THEN
+      ier = INT(cg_set_filter(C_NULL_PTR))
+    ELSE
+      ier = INT(cg_set_filter(C_LOC(fltr)))
+    END IF
+  END SUBROUTINE cg_set_filter_f
 
   SUBROUTINE cg_set_path_f(pathname, ier)
     USE ISO_C_BINDING
