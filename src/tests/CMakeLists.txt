@@ -144,7 +144,7 @@ set(C_TESTS_LIST
 	write_zones          
 	test_family_tree     
 	test_bbox            
-        test_complex
+	test_complex         
         test_convert_elem
         test_back_comp
         test_particle)
