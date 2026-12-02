@@ -13,6 +13,9 @@ MODULE testing_functions
   USE mpi
   USE ISO_C_BINDING
   USE cgns
+#ifdef H5Z_ZFP_USE_PLUGIN
+  USE h5zzfp_props_f
+#endif
   IMPLICIT NONE
 
   INTEGER :: piomode = CGP_COLLECTIVE
@@ -23,15 +26,12 @@ MODULE testing_functions
   INTEGER(cgsize_t) :: nelem = 65536
 
 #ifdef H5Z_ZFP_USE_PLUGIN
-
-  USE h5zzfp_props_f
-
-  ! Set HDF5_PLUGIN_PATH to the HDF ZFP plugin path 
+  ! Set HDF5_PLUGIN_PATH to the HDF ZFP plugin path
 
   ! compression parameters (defaults taken from ZFP header)
   INTEGER(C_INT) :: zfpmode = H5Z_ZFP_MODE_ACCURACY
-  REAL(C_DOUBLE) :: rate = 4.0
-  REAL(C_DOUBLE) :: acc = 1.0e-6
+  REAL(C_DOUBLE) :: rate = 4.0_C_DOUBLE
+  REAL(C_DOUBLE) :: acc = 1.0e-6_C_DOUBLE
   INTEGER(C_INT) :: prec = 11
   INTEGER(C_INT) :: minbits = 0
   INTEGER(C_INT) :: maxbits = 4171
@@ -41,8 +41,8 @@ MODULE testing_functions
   INTEGER(C_INT), DIMENSION(1:H5Z_ZFP_CD_NELMTS_MAX), TARGET :: f_param
 
 #else
-  
-  INTEGER(C_INT), DIMENSION(1:1), TARGET :: f_param 
+
+  INTEGER(C_INT), DIMENSION(1:1), TARGET :: f_param
 
 #endif
 
@@ -330,9 +330,13 @@ PROGRAM benchmark_hdf5_f90
 
   IF(SetChunk.EQ.1)THEN
      IF(comm_rank.EQ.0) PRINT*,"Chunking enabled: TRUE"
-     chunk_param(1) = 1;
-     chunk_param(2) = count;
+     chunk_param(1) = 1
+     chunk_param(2) = count
      CALL cg_set_chunk_f(chunk_param, err)
+     IF(err.NE.CG_OK)THEN
+        PRINT*,'*FAILED* cg_set_chunk_f'
+        CALL cgp_error_exit_f()
+     ENDIF
   ELSE
      IF(comm_rank.EQ.0) PRINT*,"Chunking enabled: FALSE"
   ENDIF
@@ -342,24 +346,24 @@ PROGRAM benchmark_hdf5_f90
      IF(comm_rank.EQ.0) PRINT*,"Filters enabled: TRUE"
 #ifdef H5Z_ZFP_USE_PLUGIN
 
-       filter%filter_id = H5Z_FILTER_ZFP
-       filter%nparams = H5Z_ZFP_CD_NELMTS_MAX
+     filter%filter_id = H5Z_FILTER_ZFP
+     filter%nparams = H5Z_ZFP_CD_NELMTS_MAX
 
-       IF (zfpmode .EQ. H5Z_ZFP_MODE_RATE)THEN
-          CALL H5Pset_zfp_rate_cdata(rate, filter%nparams, f_param)
-       ELSE IF (zfpmode .EQ. H5Z_ZFP_MODE_PRECISION) THEN
-          CALL H5Pset_zfp_precision_cdata(prec, filter%nparams, f_param)
-       ELSE IF (zfpmode .EQ. H5Z_ZFP_MODE_ACCURACY) THEN
-          CALL H5Pset_zfp_accuracy_cdata(acc, filter%nparams, f_param)
-       ELSE IF (zfpmode .EQ. H5Z_ZFP_MODE_EXPERT) THEN
-          CALL H5Pset_zfp_expert_cdata(minbits, maxbits, maxprec, minexp, filter%nparams, f_param)
-       ELSE IF (zfpmode .EQ. H5Z_ZFP_MODE_REVERSIBLE) THEN
-          CALL H5Pset_zfp_reversible_cdata(filter%nparams, f_param)
-       ELSE
-          filter%nparams = 0 ! causes default behavior of ZFP library
-       ENDIF
+     IF(zfpmode.EQ.H5Z_ZFP_MODE_RATE)THEN
+        CALL H5Pset_zfp_rate_cdata(rate, filter%nparams, f_param)
+     ELSEIF(zfpmode.EQ.H5Z_ZFP_MODE_PRECISION)THEN
+        CALL H5Pset_zfp_precision_cdata(prec, filter%nparams, f_param)
+     ELSEIF(zfpmode.EQ.H5Z_ZFP_MODE_ACCURACY)THEN
+        CALL H5Pset_zfp_accuracy_cdata(acc, filter%nparams, f_param)
+     ELSEIF(zfpmode.EQ.H5Z_ZFP_MODE_EXPERT)THEN
+        CALL H5Pset_zfp_expert_cdata(minbits, maxbits, maxprec, minexp, filter%nparams, f_param)
+     ELSEIF(zfpmode.EQ.H5Z_ZFP_MODE_REVERSIBLE)THEN
+        CALL H5Pset_zfp_reversible_cdata(filter%nparams, f_param)
+     ELSE
+        filter%nparams = 0 ! causes default behavior of ZFP library
+     ENDIF
 
-       filter%params = C_LOC(f_param(1))
+     filter%params = C_LOC(f_param(1))
 #else
      f_param(1) = 6
      filter%filter_id = CG_FILTER_DEFLATE
@@ -428,6 +432,10 @@ PROGRAM benchmark_hdf5_f90
   DEALLOCATE(Coor_x, Coor_y, Coor_z)
   IF(SetChunk.EQ.1)THEN
      CALL cg_set_chunk_f(CG_CHUNK_NONE, err)
+     IF(err.NE.CG_OK)THEN
+        PRINT*,'*FAILED* cg_set_chunk_f'
+        CALL cgp_error_exit_f()
+     ENDIF
   ENDIF
   IF(SetFilter.EQ.1)THEN
      CALL cg_set_filter_f(CG_FILTER_NONE, err)

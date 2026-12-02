@@ -23,7 +23,7 @@
 #include <time.h>
 
 #include "cgnslib.h"
-#include "cgnsconfig.h"
+#include "hdf5.h"
 
 #define false 0
 #define true 1
@@ -64,7 +64,7 @@ cgsize_t* elements;
 char name[33];
 int  debug;
 /* HDF5 built with zlib support */
-int hdf5_filters = HDF5_NEED_ZLIB;
+int hdf5_filters = 1;
 #ifdef H5Z_ZFP_USE_PLUGIN
 #include "H5Zzfp_plugin.h"
 #define CD_VALUES_MAX 10
@@ -122,7 +122,7 @@ int main(int argc, char* argv[]) {
   /* Valid test only when HDF5 is enabled */
 
 #if CG_BUILD_HDF5
- 
+
   /* parameters */
   debug = true;
   comm_rank = 1;
@@ -222,6 +222,12 @@ int main(int argc, char* argv[]) {
     cg_error_exit();
   }
 
+  /* filter only if the HDF5 library in use can */
+#ifdef H5Z_ZFP_USE_PLUGIN
+  if(H5Zfilter_avail(H5Z_FILTER_ZFP) <= 0) hdf5_filters = 0;
+#else
+  if(H5Zfilter_avail(H5Z_FILTER_DEFLATE) <= 0) hdf5_filters = 0;
+#endif
   if(hdf5_filters) {
 
     printf("Filters enabled: TRUE\n");
@@ -269,7 +275,7 @@ int main(int argc, char* argv[]) {
     (*filter).params    = (unsigned int *)malloc((unsigned int)((*filter).nparams)*sizeof(unsigned int));
     for (size_t i = 0; i < cd_nelmts; i++)
       (*filter).params[i] =  cd_values[i];
-    
+
     printf("%zu cd_values= ",cd_nelmts);
     for (int i = 0; i < cd_nelmts; i++)
       printf("%u,", (*filter).params[i]);
@@ -344,7 +350,7 @@ int main(int argc, char* argv[]) {
   }
 
   /* Create connectivity table ... */
-  
+
   i = 0;
   for( k = 0; k < Nelem/2; k++ ) {
     elements[i++] = k+1;
@@ -658,28 +664,28 @@ int main(int argc, char* argv[]) {
     for ( i = 0; i < count; i++) {
 
       if(i >= 0 && i < nnY) {
-	val_x = 0.0;
-	val_y = dy*i;
-	val_z = 0.0;
+        val_x = 0.0;
+        val_y = dy*i;
+        val_z = 0.0;
       } else if( i >= nnY && i <nnY*2) {
-	val_x = dy;
-	val_y = dy*(i-nnY);
-	val_z = 0.0;
+        val_x = dy;
+        val_y = dy*(i-nnY);
+        val_z = 0.0;
       } else if( i >= nnY*2 && i <nnY*3) {
-	val_x = dy;
-	val_y = dy*(i-nnY*2);
-	val_z = dy;
+        val_x = dy;
+        val_y = dy*(i-nnY*2);
+        val_z = dy;
       } else if(  i >= nnY*3 && i <nnY*4) {
-	val_x = 0.0;
-	val_y = dy*(i-nnY*3);
-	val_z = dy;
+        val_x = 0.0;
+        val_y = dy*(i-nnY*3);
+        val_z = dy;
       }
 
       if( !c_double_eq(Coor_x[i], val_x) ||
-	  !c_double_eq(Coor_y[i], val_y) ||
-	  !c_double_eq(Coor_z[i], val_z) ) {
-	   printf("*FAILED* cg_coord_read_data values are incorrect \n");
-	   cg_error_exit();
+          !c_double_eq(Coor_y[i], val_y) ||
+          !c_double_eq(Coor_z[i], val_z) ) {
+           printf("*FAILED* cg_coord_read_data values are incorrect \n");
+           cg_error_exit();
       }
     }
   }
@@ -710,54 +716,54 @@ int main(int argc, char* argv[]) {
     i = 0;
     for( k = 0; k < Nelem/2; k++ ) {
       if(elements[i++] != k+1) {
-	printf("*FAILED* cg_elements_read values are incorrect\n");
-	cg_error_exit();
+        printf("*FAILED* cg_elements_read values are incorrect\n");
+        cg_error_exit();
       }
       if(elements[i++] != nnY + 2 + k) {
-	printf("*FAILED* cg_elements_read values are incorrect\n");
-	cg_error_exit();
+        printf("*FAILED* cg_elements_read values are incorrect\n");
+        cg_error_exit();
       }
       if(elements[i++] != k+2) {
-	printf("*FAILED* cg_elements_read values are incorrect\n");
-	cg_error_exit();
+        printf("*FAILED* cg_elements_read values are incorrect\n");
+        cg_error_exit();
       }
       if(elements[i++] != nnY*3 + 1 + k) {
-	printf("*FAILED* cg_elements_read values are incorrect\n");
-	cg_error_exit();
+        printf("*FAILED* cg_elements_read values are incorrect\n");
+        cg_error_exit();
       }
       if(elements[i++] != nnY*2 + 2 + k) {
-	printf("*FAILED* cg_elements_read values are incorrect\n");
-	cg_error_exit();
+        printf("*FAILED* cg_elements_read values are incorrect\n");
+        cg_error_exit();
       }
       if(elements[i++] != nnY*3 + 2 + k) {
-	printf("*FAILED* cg_elements_read values are incorrect\n");
-	cg_error_exit();
+        printf("*FAILED* cg_elements_read values are incorrect\n");
+        cg_error_exit();
       }
     }
     for( k = 0; k < Nelem/2; k++ ) {
       if(elements[i++] != k+1) {
-	printf("*FAILED* cg_elements_read values are incorrect\n");
-	cg_error_exit();
+        printf("*FAILED* cg_elements_read values are incorrect\n");
+        cg_error_exit();
       }
       if(elements[i++] != nnY + 1 + k) {
-	printf("*FAILED* cg_elements_read values are incorrect\n");
-	cg_error_exit();
+        printf("*FAILED* cg_elements_read values are incorrect\n");
+        cg_error_exit();
       }
       if(elements[i++] != nnY + 2 + k) {
-	printf("*FAILED* cg_elements_read values are incorrect\n");
-	cg_error_exit();
+        printf("*FAILED* cg_elements_read values are incorrect\n");
+        cg_error_exit();
       }
       if(elements[i++] != nnY*3 + 1 + k) {
-	printf("*FAILED* cg_elements_read values are incorrect\n");
-	cg_error_exit();
+        printf("*FAILED* cg_elements_read values are incorrect\n");
+        cg_error_exit();
       }
       if(elements[i++] != nnY*2 + 1 + k) {
-	printf("*FAILED* cg_elements_read values are incorrect\n");
-	cg_error_exit();
+        printf("*FAILED* cg_elements_read values are incorrect\n");
+        cg_error_exit();
       }
       if(elements[i++] != nnY*2 + 2 + k) {
-	printf("*FAILED* cg_elements_read values are incorrect\n");
-	cg_error_exit();
+        printf("*FAILED* cg_elements_read values are incorrect\n");
+        cg_error_exit();
       }
     }
   }
@@ -807,10 +813,10 @@ int main(int argc, char* argv[]) {
     for ( k = 0; k < count; k++) {
       dval = M_PI*(double)k/(double)count;
       if(!c_double_eq(Data_Fx[k],sin(dval))  ||
-	 !c_double_eq(Data_Fy[k],2*sin(dval))  ||
-	 !c_double_eq(Data_Fz[k],3*sin(dval))  ) {
-	printf("*FAILED* cg_field_read values are incorrect \n");
-	cg_error_exit();
+         !c_double_eq(Data_Fy[k],2*sin(dval))  ||
+         !c_double_eq(Data_Fz[k],3*sin(dval))  ) {
+        printf("*FAILED* cg_field_read values are incorrect \n");
+        cg_error_exit();
       }
     }
   }
@@ -856,9 +862,9 @@ int main(int argc, char* argv[]) {
     for ( k = 0; k < count; k++) {
       dval = M_PI*(double)k/(double)count;;
       if(!c_double_eq(Array_r[k], sin(dval)) ||
-	 Array_i[k] != k%10 + 1) {
-	  printf("*FAILED* cg_array_read values are incorrect \n");
-	  cg_error_exit();
+         Array_i[k] != k%10 + 1) {
+          printf("*FAILED* cg_array_read values are incorrect \n");
+          cg_error_exit();
       }
     }
   }
@@ -881,19 +887,17 @@ int main(int argc, char* argv[]) {
     printf("Error opening timing file!\n");
   } else {
     fprintf(fid,"#nprocs, total time, write: coord., elem., field, array, read: coord., elem., field, array, MB: coord, elem, field, array \n");
-    
+
     for ( k = 0; k < 15; k++) {
       fprintf(fid," %.3f",xtiming[k]);
     }
     fprintf(fid," %zu %zu %zu %zu \n", Mb_coor, Mb_elem, Mb_field, Mb_array);
     fclose(fid);
   }
-  
+
 #endif
 
   return 0;
 
 
 }
-
-

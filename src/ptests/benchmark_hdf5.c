@@ -51,6 +51,7 @@
 #include "pcgnslib.h"
 #include "utils.h"
 #include "mpi.h"
+#include "hdf5.h"
 
 #if SIZE_MAX == UCHAR_MAX
    #define MPI_SIZE_T MPI_UNSIGNED_CHAR
@@ -195,9 +196,9 @@ int read_inputs(int* argc, char*** argv) {
             while (pch != NULL) {
               if(icnt == 0) {
                 if ( strcmp(pch,"H5_SZIP_EC_OPTION_MASK") == 0 ) {
-                  cd_values[icnt] = 4; /*H5_SZIP_EC_OPTION_MASK*/
+                  cd_values[icnt] = H5_SZIP_EC_OPTION_MASK;
                 } else if ( strcmp(pch,"H5_SZIP_NN_OPTION_MASK") == 0 ) {
-                  cd_values[icnt] = 32; /*H5_SZIP_NN_OPTION_MASK*/
+                  cd_values[icnt] = H5_SZIP_NN_OPTION_MASK;
                 } else {
                   if(comm_rank == 0) fprintf(stderr, "szip option not recognized: %s\n\n",pch);
                   MPI_Abort(MPI_COMM_WORLD, 1);
@@ -234,7 +235,7 @@ int read_inputs(int* argc, char*** argv) {
               reversubke 5    unused    unused    unused    unused    unused
             */
 
-            filter_id = H5Z_FILTER_ZFP; 
+            filter_id = H5Z_FILTER_ZFP;
 
             int zfpmode=0;
 
@@ -295,19 +296,26 @@ int read_inputs(int* argc, char*** argv) {
   if(hdf5_filters) {
     MPI_Bcast(&filter_id, 1, MPI_INT, 0, MPI_COMM_WORLD);
     MPI_Bcast(&cd_nelmts, 1, MPI_SIZE_T, 0, MPI_COMM_WORLD);
-    MPI_Bcast(cd_values, cd_nelmts, MPI_INT, 0, MPI_COMM_WORLD);
+    MPI_Bcast(cd_values, (int)cd_nelmts, MPI_UNSIGNED, 0, MPI_COMM_WORLD);
+  }
+  /* a filter missing from this HDF5 library is skipped, not an error */
+  if(hdf5_filters && H5Zfilter_avail((H5Z_filter_t)filter_id) <= 0) {
+    if(comm_rank == 0) printf("filter %d not available, filter disabled\n", filter_id);
+    hdf5_filters = 0;
+  }
+  if(hdf5_filters) {
 
     filter = &f;
     (*filter).filter_id = filter_id;
     (*filter).nparams   = cd_nelmts;
-    (*filter).params    = (unsigned int *)malloc((unsigned int)((*filter).nparams)*sizeof(unsigned int));
-  
-    for (int i=0; i < (*filter).nparams; i++) {
-      (*filter).params[i] = (unsigned int)cd_values[i];
+    (*filter).params    = (unsigned int *)malloc(((*filter).nparams > 0 ? (*filter).nparams : 1)*sizeof(unsigned int));
+
+    for (size_t i=0; i < (*filter).nparams; i++) {
+      (*filter).params[i] = cd_values[i];
     }
 #if 0
-    printf("%ld %ld cd_values= ",cd_nelmts,(*filter).nparams);
-    for (int i = 0; i < (*filter).nparams; i++) 
+    printf("%zu %zu cd_values= ",cd_nelmts,(*filter).nparams);
+    for (size_t i = 0; i < (*filter).nparams; i++)
       printf("%u,", (*filter).params[i]);
     printf("\n");
 #endif
@@ -606,8 +614,8 @@ int main(int argc, char* argv[]) {
       printf("*FAILED* cg_configure:CG_CONFIG_HDF5_CHUNK \n");
       cgp_error_exit();
     }
-  }  
-  
+  }
+
   /* Enable Filter */
   if(hdf5_filters == 1) {
     if(cg_set_filter(filter) != CG_OK) {

@@ -20,7 +20,6 @@ list( APPEND PTESTS_LK_LIBS
 
 if(HDF5_NEED_ZLIB AND ZLIB_LIBRARY)
   list(APPEND PTESTS_LK_LIBS ${ZLIB_LIBRARY})
-  set(GZIP "-cg_filter gzip,9")
 endif()
 if(HDF5_NEED_SZIP AND SZIP_LIBRARY)
   list(APPEND PTESTS_LK_LIBS ${SZIP_LIBRARY})
@@ -100,10 +99,13 @@ if (CGNS_ENABLE_TESTS)
              COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} "4"
 	     ${MPIEXEC_PREFLAGS} $<TARGET_FILE:${TEST_NAME}> ${MPIEXEC_POSTFLAGS})
   endforeach()
-  # benchmark_hdf5 once more with gzip compression
+  # benchmark_hdf5 once more with chunks and gzip compression (the test
+  # disables the filter if the HDF5 library has no deflate), checking the
+  # values read back
   add_test(NAME test-benchmark_hdf5-compression
            COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} "4"
-	   ${MPIEXEC_PREFLAGS} $<TARGET_FILE:benchmark_hdf5> ${MPIEXEC_POSTFLAGS} ${GZIP})
+           ${MPIEXEC_PREFLAGS} $<TARGET_FILE:benchmark_hdf5> ${MPIEXEC_POSTFLAGS}
+           -cg_chunk -cg_filter gzip,9 -R)
   if (HDF5_VERSION VERSION_GREATER_EQUAL "2.0.0")
     add_test(NAME test-pcgns_unicode_test
              COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} "2"
