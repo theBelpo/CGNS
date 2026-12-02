@@ -93,15 +93,14 @@ static hsize_t h5pset_buffer_size_size            = ADFH_CONFIG_DEFAULT;
 static hsize_t h5pset_sieve_buf_size_size         = ADFH_CONFIG_DEFAULT;
 static unsigned h5pset_elink_file_cache_size_size = ADFH_CONFIG_DEFAULT;
 
-/* HDF5 Chunked Dataset Parameters */
-int chunk_ndim = 0;
-hsize_t chunk_dim[ADF_MAX_DIMENSIONS];
+/* chunk shape set by cg_set_chunk; 0 dimensions means no chunking */
+static int chunk_ndim = 0;
+static hsize_t chunk_dim[ADF_MAX_DIMENSIONS];
 
-/* HDF5 Filter Parameters */
-H5Z_filter_t filter_id;
-size_t filter_nparams;
-unsigned int* filter_params = NULL;
-unsigned int filter_flags = 0;
+/* filter set by cg_set_filter; the parameters are a private copy */
+static H5Z_filter_t filter_id = ADFH_CONFIG_HDF5_FILTER_NONE;
+static size_t filter_nparams = 0;
+static unsigned int *filter_params = NULL;
 
 #define TO_UPPER( c ) ((islower(c))?(toupper(c)):(c))
 
@@ -297,6 +296,9 @@ static struct _ErrorList {
   {ADFH_ERR_NEED_TRANSPOSE, "dimensions need transposed - open in modify mode"},
   {ADFH_ERR_INVALID_OPTION, "invalid configuration option"},
   {ADFH_ERR_INVALID_USER_DATA, "invalid configuration data passed in"},
+  {ADFH_ERR_CHUNK,          "HDF5: cannot set the chunk shape of the dataset"},
+  {ADFH_ERR_FILTER,         "HDF5: cannot set the filter of the dataset (parallel I/O must be collective)"},
+  {ADFH_ERR_FILTER_INVALID, "HDF5: filter not available"},
 
   {ADFH_ERR_SENTINEL,       "<None>"}
 };
@@ -1496,11 +1498,18 @@ static herr_t fix_dimensions(hid_t id, const char *name, const H5L_info_t* linfo
 /* 1 to 1 mapping of ADF functions to HDF mimic functions            */
 /* ================================================================= */
 
+static void clear_filter(void)
+{
+  free(filter_params);
+  filter_params = NULL;
+  filter_nparams = 0;
+  filter_id = ADFH_CONFIG_HDF5_FILTER_NONE;
+}
+
 void ADFH_Configure(const int option, void *value, int *err)
 {
+    int i;
 
-    hsize_t i;
-  
     if (option == ADFH_CONFIG_RESET && (int)((size_t)value == ADFH_CONFIG_RESET_HDF5)) {
       core_vfd                          = ADFH_CONFIG_DEFAULT;
       h5pset_alignment_threshold        = ADFH_CONFIG_DEFAULT;
@@ -1510,6 +1519,7 @@ void ADFH_Configure(const int option, void *value, int *err)
       h5pset_sieve_buf_size_size        = ADFH_CONFIG_DEFAULT;
       h5pset_elink_file_cache_size_size = ADFH_CONFIG_DEFAULT;
       chunk_ndim                        = 0;
+      clear_filter();
 
       set_error(NO_ERROR, err);
       return;
@@ -1551,42 +1561,60 @@ void ADFH_Configure(const int option, void *value, int *err)
       h5pset_sieve_buf_size_size = (hsize_t)value;
       set_error(NO_ERROR, err);
     }
+    /* value: number of dimensions, then the chunk extents. Invalid
+       values leave the previous setting unchanged */
     else if (option == ADFH_CONFIG_HDF5_CHUNK) {
-      const cgsize_t* val = NULL;
-      if (value == NULL) {
-        chunk_ndim = 0;
-      } else {
-        val = (const cgsize_t*)value;
-        chunk_ndim = (int)(val[0]);
-      }
-      if( chunk_ndim > CGIO_MAX_DIMENSIONS ) {
+      const cgsize_t *val = (const cgsize_t *)value;
+      int ndim;
+
+      if (val != NULL && (val[0] < 0 || val[0] > ADF_MAX_DIMENSIONS)) {
         set_error(ADFH_ERR_INVALID_USER_DATA, err);
+        return;
       }
-      for (i = 0; i < chunk_ndim; i++) {
-        if( ( chunk_dim[i] = (hsize_t)(val[i+1]) ) < 1 ) {
+      ndim = (val == NULL) ? 0 : (int)val[0];
+      for (i = 0; i < ndim; i++) {
+        if (val[i+1] < 1) {
           set_error(ADFH_ERR_INVALID_USER_DATA, err);
+          return;
         }
       }
+      for (i = 0; i < ndim; i++)
+        chunk_dim[i] = (hsize_t)val[i+1];
+      chunk_ndim = ndim;
       set_error(NO_ERROR, err);
     }
+    /* value: a cgfilter_t, or NULL for no filter. Invalid values leave
+       the previous setting unchanged */
     else if (option == ADFH_CONFIG_HDF5_FILTER) {
-      if(value == NULL) {
-        filter_id = ADFH_CONFIG_HDF5_FILTER_NONE;
+      const cgfilter_t *val = (const cgfilter_t *)value;
+      unsigned int *params = NULL;
+
+      if (val == NULL) {
+        clear_filter();
         set_error(NO_ERROR, err);
+        return;
       }
-      else {
-        const cgfilter_t *val = (const cgfilter_t *)value;
-        filter_id = (H5Z_filter_t)val->filter_id;
-        filter_nparams = val->nparams;
-        filter_params = val->params;
-        /* Check if filter is available */
-        htri_t avail = H5Zfilter_avail(filter_id);
-        if (avail) {
-          set_error(NO_ERROR, err);
-        } else {
-          set_error(ADFH_ERR_FILTER_INVALID, err);
+      if (val->nparams > 0 && val->params == NULL) {
+        set_error(ADFH_ERR_INVALID_USER_DATA, err);
+        return;
+      }
+      if (H5Zfilter_avail((H5Z_filter_t)val->filter_id) <= 0) {
+        set_error(ADFH_ERR_FILTER_INVALID, err);
+        return;
+      }
+      if (val->nparams > 0) {
+        params = (unsigned int *)malloc(val->nparams * sizeof(unsigned int));
+        if (params == NULL) {
+          set_error(MEMORY_ALLOCATION_FAILED, err);
+          return;
         }
+        memcpy(params, val->params, val->nparams * sizeof(unsigned int));
       }
+      clear_filter();
+      filter_id = (H5Z_filter_t)val->filter_id;
+      filter_nparams = val->nparams;
+      filter_params = params;
+      set_error(NO_ERROR, err);
     }
     else if (option == ADFH_CONFIG_ELINK_FILE_CACHE_SIZE) {
       h5pset_elink_file_cache_size_size = (unsigned)((size_t)value);

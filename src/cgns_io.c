@@ -565,6 +565,8 @@ int cgio_configure (int what, void *value)
     if (what > 200) {
 #if CG_BUILD_HDF5
         ADFH_Configure(what-200, value, &ierr);
+        /* the message of an ADFH error is in the HDF5 table */
+        if (ierr > 0) last_type = CGIO_FILE_HDF5;
 #else
         /* Handle HDF5-specific options when HDF5 is not available */
         if (what == 401) {  /* CG_CONFIG_GET_MAXIMUM_FILES */
