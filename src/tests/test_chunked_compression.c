@@ -116,8 +116,8 @@ int main(int argc, char* argv[]) {
   double dval;
   cgsize_t i;
 
-  cgns_filter f;
-  cgns_filter *filter;
+  cgfilter_t f;
+  cgfilter_t *filter;
 
   /* Valid test only when HDF5 is enabled */
 

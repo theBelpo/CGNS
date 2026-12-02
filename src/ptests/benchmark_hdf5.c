@@ -116,8 +116,8 @@ char name[33];
 double t0, t1, t2;
 //cgsize_t *cg_chunk=NULL;
 int cg_chunk;
-cgns_filter f;
-cgns_filter *filter = NULL;
+cgfilter_t f;
+cgfilter_t *filter = NULL;
 int hdf5_filters = 0;
 
 /*

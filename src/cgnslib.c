@@ -1171,12 +1171,13 @@ int cg_get_compress(int *compress)
 /**
  * \ingroup CGNSInternals
  *
- * \brief Set the CGNS filter
+ * \brief Set the HDF5 filter of the chunked datasets written next
  *
- * \param[in] filter to use in HDF5.
+ * \param[in] filter HDF5 filter and its parameters; CG_FILTER_NONE disables
+ *                   filtering.
  * \return \ier
  */
-int cg_set_filter(const cgns_filter *filter)
+int cg_set_filter(const cgfilter_t *filter)
 {
   if ( cg_configure(CG_CONFIG_HDF5_FILTER, (void *)filter) != CG_OK )
     return CG_ERROR;
@@ -1188,12 +1189,13 @@ int cg_set_filter(const cgns_filter *filter)
 /**
  * \ingroup CGNSInternals
  *
- * \brief Set the CGNS chunk size
+ * \brief Set the HDF5 chunk shape of the datasets written next
  *
- * \param[in] value to use in HDF5 for chunking.
+ * \param[in] value number of dimensions followed by the chunk extents;
+ *                  CG_CHUNK_NONE, or 0 dimensions, disables chunking.
  * \return \ier
  */
-int cg_set_chunk(cgsize_t *value)
+int cg_set_chunk(const cgsize_t *value)
 {
   if (cg_configure(CG_CONFIG_HDF5_CHUNK, (void *)value) != CG_OK)
     return CG_ERROR;

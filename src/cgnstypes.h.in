@@ -39,6 +39,7 @@
 
 #define CG_MAX_INT32 0x7FFFFFFF
 
+#include <stddef.h>   /* For size_t */
 #include <stdint.h>   /* For C9x types */
 #include <inttypes.h> /* C99/POSIX.1 header for uint64_t, PRIu64 */
 #define CG_LONG_T @CGLONGT@
@@ -109,11 +110,11 @@
 typedef CG_LONG_T cglong_t;
 typedef CG_U_LONG_T cgulong_t;
 
-/* HDF5 Filter Parameters */
+/* HDF5 filter and its parameters, for cg_set_filter */
 typedef struct {
   unsigned int filter_id;
   size_t nparams;
   unsigned int* params;
-} cgns_filter;
+} cgfilter_t;
 
 #endif

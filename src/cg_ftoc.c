@@ -199,7 +199,7 @@ CGNSDLL void cg_get_compress_f(cgint_f *cmpr, cgint_f *ier)
 
 /*-----------------------------------------------------------------------*/
 
-CGNSDLL void cg_set_filter_f(cgns_filter *fltr, cgint_f *ier)
+CGNSDLL void cg_set_filter_f(cgfilter_t *fltr, cgint_f *ier)
 {
     if(fltr->filter_id == 0)
       fltr = CG_FILTER_NONE;

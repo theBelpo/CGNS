@@ -238,7 +238,7 @@ PROGRAM benchmark_hdf5_f90
   INTEGER, DIMENSION(1:3) :: Cvec, Fvec
   INTEGER, DIMENSION(1:2) :: Avec
 
-  TYPE(cgns_filter_f) :: filter
+  TYPE(cgfilter_t) :: filter
   INTEGER(CGSIZE_T), DIMENSION(1:2) :: chunk_param
 
   CALL MPI_Init(mpi_err)

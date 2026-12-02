@@ -1575,7 +1575,7 @@ void ADFH_Configure(const int option, void *value, int *err)
         set_error(NO_ERROR, err);
       }
       else {
-        const cgns_filter *val = (const cgns_filter *)value;
+        const cgfilter_t *val = (const cgfilter_t *)value;
         filter_id = (H5Z_filter_t)val->filter_id;
         filter_nparams = val->nparams;
         filter_params = val->params;

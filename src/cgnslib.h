@@ -35,8 +35,10 @@
  *
  *    (1) When adding a defined constant to this file, also add the same defined 
  *    constant to cgns_f.F90
- *   
- *    (2) Add new functions to cgns_fortrandll.def.in
+ *
+ *    (2) Fortran length of names for variables is limited to 31 characters.
+ *
+ *    (3) Add new Fortran module procedures to cgns_fortrandll.def.in
  *          
  * ------------------------------------------------------------------------- */
 /**
@@ -286,15 +288,21 @@
 #define CG_CONFIG_HDF5_ELINK_CACHE_SIZE 210
 /**
  * \ingroup CGNSInternals_FNC_CG_CONFIG
- * \brief `Value` indicates chunking is enabled. TODO: MSB
+ * \brief Sets the HDF5 chunk shape of the datasets written next. `value` is
+ * a `cgsize_t` array (Fortran: `CGSIZE_T`): the number of dimensions followed
+ * by the chunk extents. A number of dimensions of 0, or `CG_CHUNK_NONE`,
+ * disables chunking. See also cg_set_chunk().
 */
 #define CG_CONFIG_HDF5_CHUNK            211
 /**
  * \ingroup CGNSInternals_FNC_CG_CONFIG
- * \brief `Value` indicates filtering is enabled. TODO: MSB
+ * \brief Sets the HDF5 filter of the chunked datasets written next. `value`
+ * is a `cgfilter_t` (Fortran: `CGFILTER_T`); `CG_FILTER_NONE` disables
+ * filtering. See also cg_set_filter().
 */
 #define CG_CONFIG_HDF5_FILTER           212
 /**
+ * \ingroup CGNSInternals_FNC_CG_CONFIG
  * \brief `Value` returns an `int` (Fortran:`C_INT`) indicating the maximum number of
  * allowed open and mounted files.
 */
@@ -315,15 +323,15 @@
 
 #define CG_CONTIGUOUS 0
 #define CG_COMPACT    1
-#define CG_CHUNKED    2 /* MSB REMOVE */
+#define CG_CHUNKED    2
 
 /* HDF5 filters */
 
-#define CG_FILTER_NONE NULL
+#define CG_FILTER_NONE ((void *)0)
 
 /* HDF5 chunking */
 
-#define CG_CHUNK_NONE NULL
+#define CG_CHUNK_NONE ((void *)0)
 
 /* matches H5Zpublic.h */
 
@@ -1097,8 +1105,8 @@ CGNSDLL int cg_configure(int what, void *value);
 CGNSDLL int cg_error_handler(void (*)(int, char *));
 CGNSDLL int cg_set_compress(int compress);
 CGNSDLL int cg_get_compress(int *compress);
-CGNSDLL int cg_set_filter(const cgns_filter *filter);
-CGNSDLL int cg_set_chunk(cgsize_t *value);
+CGNSDLL int cg_set_filter(const cgfilter_t *filter);
+CGNSDLL int cg_set_chunk(const cgsize_t *value);
 CGNSDLL int cg_set_path(const char *path);
 CGNSDLL int cg_add_path(const char *path);
 
