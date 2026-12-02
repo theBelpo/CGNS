@@ -1498,6 +1498,20 @@ static herr_t fix_dimensions(hid_t id, const char *name, const H5L_info_t* linfo
 /* 1 to 1 mapping of ADF functions to HDF mimic functions            */
 /* ================================================================= */
 
+/* -----------------------------------------------------------------
+ * check that a filter is registered and can write: some HDF5 builds
+ * have a filter for reading only (e.g. a decoder-only szip)
+ * ----------------------------------------------------------------- */
+
+static int filter_can_encode(H5Z_filter_t id)
+{
+  unsigned int config = 0;
+
+  if (H5Zfilter_avail(id) <= 0) return 0;
+  if (H5Zget_filter_info(id, &config) < 0) return 0;
+  return (config & H5Z_FILTER_CONFIG_ENCODE_ENABLED) != 0;
+}
+
 static void clear_filter(void)
 {
   free(filter_params);
@@ -1598,7 +1612,7 @@ void ADFH_Configure(const int option, void *value, int *err)
         set_error(ADFH_ERR_INVALID_USER_DATA, err);
         return;
       }
-      if (H5Zfilter_avail((H5Z_filter_t)val->filter_id) <= 0) {
+      if (!filter_can_encode((H5Z_filter_t)val->filter_id)) {
         set_error(ADFH_ERR_FILTER_INVALID, err);
         return;
       }
@@ -3062,6 +3076,37 @@ void ADFH_Get_Dimension_Values(const double  id,
 }
 
 /* -----------------------------------------------------------------
+ * check if filters may be used for a new dataset: with MPI-IO, HDF5
+ * writes filtered datasets only collectively, and only if built with
+ * parallel filtered writes (since 1.10.2)
+ * ----------------------------------------------------------------- */
+
+static int filters_allowed(hid_t hid)
+{
+#if CG_BUILD_PARALLEL
+#ifdef H5_HAVE_PARALLEL_FILTERED_WRITES
+  int mpio_forbids = (ctx_cgio.default_pio_mode == H5FD_MPIO_INDEPENDENT);
+#else
+  int mpio_forbids = 1;
+#endif
+  if (mpio_forbids) {
+    hid_t fid = H5Iget_file_id(hid);
+    hid_t fapl, driver_id;
+    if (fid < 0) return 0;
+    fapl = H5Fget_access_plist(fid);
+    H5Fclose(fid);
+    if (fapl < 0) return 0;
+    driver_id = H5Pget_driver(fapl);
+    H5Pclose(fapl);
+    if (driver_id == H5FD_MPIO) return 0;
+  }
+#else
+  (void)hid;
+#endif
+  return 1;
+}
+
+/* -----------------------------------------------------------------
  * dataset creation property list for node data, copied from the base
  * list so that no setting carries over to the next dataset.
  * dims[] is in HDF5 order, reversed from the CGNS index order when
@@ -3106,18 +3151,7 @@ static hid_t node_data_dcpl(hid_t hid, int ndims, const hsize_t dims[],
   if (filter_id == ADFH_CONFIG_HDF5_FILTER_NONE) return dcpl;
 
   errcode = ADFH_ERR_FILTER;
-#if CG_BUILD_PARALLEL
-  {
-    /* with MPI-IO, HDF5 writes filtered datasets only collectively */
-    hid_t fapl = H5Fget_access_plist(get_file_id(hid));
-    hid_t driver_id = H5Pget_driver(fapl);
-    H5Pclose(fapl);
-    if (driver_id == H5FD_MPIO &&
-        ctx_cgio.default_pio_mode == H5FD_MPIO_INDEPENDENT) goto error;
-  }
-#else
-  (void)hid;
-#endif
+  if (!filters_allowed(hid)) goto error;
   if (H5Pset_filter(dcpl, filter_id, H5Z_FLAG_OPTIONAL,
                     filter_nparams, filter_params) < 0) goto error;
   return dcpl;

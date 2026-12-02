@@ -299,7 +299,9 @@
  * \ingroup CGNSInternals_FNC_CG_CONFIG
  * \brief Sets the HDF5 filter of the chunked datasets written next. `value`
  * is a `cgfilter_t` (Fortran: `CGFILTER_T`); `CG_FILTER_NONE` disables
- * filtering. See also cg_set_filter().
+ * filtering. The filter must be able to write in the HDF5 library in use. In
+ * parallel, filtered datasets are written only with collective I/O.
+ * See also cg_set_filter().
 */
 #define CG_CONFIG_HDF5_FILTER           212
 /**
