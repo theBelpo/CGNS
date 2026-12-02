@@ -3176,7 +3176,11 @@ void ADFH_Put_Dimension_Information(const double   id,
     H5Pset_fill_time(mta_root->g_propdataset, H5D_FILL_TIME_NEVER);
  
     if (chunk_ndim != 0 ) {
-      if( H5Pset_chunk(mta_root->g_propdataset, chunk_ndim, chunk_dim) < 0 )
+      /* the chunk extents are in CGNS index order, like dim_vals */
+      hsize_t h5chunk[ADF_MAX_DIMENSIONS];
+      for (i = 0; i < chunk_ndim; i++)
+        h5chunk[i] = swap ? chunk_dim[chunk_ndim-1-i] : chunk_dim[i];
+      if( H5Pset_chunk(mta_root->g_propdataset, chunk_ndim, h5chunk) < 0 )
         set_error(ADFH_ERR_CHUNK, err);
 
       if( filter_id != ADFH_CONFIG_HDF5_FILTER_NONE ) {

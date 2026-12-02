@@ -1191,7 +1191,8 @@ int cg_set_filter(const cgfilter_t *filter)
  *
  * \brief Set the HDF5 chunk shape of the datasets written next
  *
- * \param[in] value number of dimensions followed by the chunk extents;
+ * \param[in] value number of dimensions followed by the chunk extents, in
+ *                  CGNS index order (first index varying fastest);
  *                  CG_CHUNK_NONE, or 0 dimensions, disables chunking.
  * \return \ier
  */

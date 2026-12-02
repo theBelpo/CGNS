@@ -290,7 +290,8 @@
  * \ingroup CGNSInternals_FNC_CG_CONFIG
  * \brief Sets the HDF5 chunk shape of the datasets written next. `value` is
  * a `cgsize_t` array (Fortran: `CGSIZE_T`): the number of dimensions followed
- * by the chunk extents. A number of dimensions of 0, or `CG_CHUNK_NONE`,
+ * by the chunk extents, in the index order of CGNS dimensions (first index
+ * varying fastest, as for zone sizes). A number of dimensions of 0, or `CG_CHUNK_NONE`,
  * disables chunking. See also cg_set_chunk().
 */
 #define CG_CONFIG_HDF5_CHUNK            211
