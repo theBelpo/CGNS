@@ -106,6 +106,8 @@ static unsigned int *filter_params = NULL;
 
 /* HDF5 compact storage limit */
 #define CGNS_64KB (64 * 1024)
+/* size of the automatic chunks of filtered data */
+#define ADFH_CHUNK_BYTES (1024 * 1024)
 
 /*
  * ADF names are not allowed to start with a space.
@@ -296,7 +298,7 @@ static struct _ErrorList {
   {ADFH_ERR_NEED_TRANSPOSE, "dimensions need transposed - open in modify mode"},
   {ADFH_ERR_INVALID_OPTION, "invalid configuration option"},
   {ADFH_ERR_INVALID_USER_DATA, "invalid configuration data passed in"},
-  {ADFH_ERR_CHUNK,          "HDF5: cannot set the chunk shape of the dataset"},
+  {ADFH_ERR_CHUNK,          "HDF5: invalid chunk shape (number of dimensions, or 4 GiB or more)"},
   {ADFH_ERR_FILTER,         "HDF5: cannot set the filter of the dataset (parallel I/O must be collective)"},
   {ADFH_ERR_FILTER_INVALID, "HDF5: filter not available"},
 
@@ -3076,6 +3078,38 @@ void ADFH_Get_Dimension_Values(const double  id,
 }
 
 /* -----------------------------------------------------------------
+ * automatic chunk shape, used when no shape is set
+ * dims[] is in HDF5 (C) order, dims[ndims-1] varies fastest. Complete
+ * extents of the fastest dimensions are kept up to target_bytes, the
+ * next dimension is cut and the slower ones get extent 1: whole i-j
+ * planes for a structured block, contiguous index ranges for a 1-D
+ * unstructured array, as in the usual parallel partitioning.
+ * ----------------------------------------------------------------- */
+
+static void chunk_dimensions(int ndims, const hsize_t dims[], size_t type_size,
+                             size_t target_bytes, hsize_t chunk[])
+{
+  hsize_t target = (hsize_t)(target_bytes / type_size);
+  hsize_t inner = 1;  /* elements of one chunk in the faster dimensions */
+  int i, j;
+
+  if (target < 1) target = 1;
+  for (i = 0; i < ndims; i++)
+    chunk[i] = dims[i];
+
+  for (i = ndims - 1; i >= 0; i--) {
+    if (dims[i] <= target / inner) {
+      inner *= dims[i];
+      continue;
+    }
+    chunk[i] = target / inner;
+    for (j = 0; j < i; j++)
+      chunk[j] = 1;
+    break;
+  }
+}
+
+/* -----------------------------------------------------------------
  * check if filters may be used for a new dataset: with MPI-IO, HDF5
  * writes filtered datasets only collectively, and only if built with
  * parallel filtered writes (since 1.10.2)
@@ -3118,7 +3152,7 @@ static hid_t node_data_dcpl(hid_t hid, int ndims, const hsize_t dims[],
                             int *err)
 {
   hsize_t chunk[ADF_MAX_DIMENSIONS];
-  hsize_t nbytes = (hsize_t)type_size;
+  hsize_t nbytes = (hsize_t)type_size, chunk_bytes;
   int errcode = ADFH_ERR_DCREATE;
   hid_t dcpl;
   int i;
@@ -3138,16 +3172,31 @@ static hid_t node_data_dcpl(hid_t hid, int ndims, const hsize_t dims[],
     return dcpl;
   }
 
-  if (chunk_ndim == 0) {
+  /* without a chunk shape, only filtered data of 64 KiB or more are
+     chunked: smaller data would gain little and are mostly compact */
+  if (chunk_ndim == 0 &&
+      (filter_id == ADFH_CONFIG_HDF5_FILTER_NONE || nbytes < CGNS_64KB)) {
     if (H5Pset_layout(dcpl, H5D_CONTIGUOUS) < 0) goto error;
     return dcpl;
   }
 
-  /* the chunk extents are in CGNS index order, like dim_vals */
-  for (i = 0; i < chunk_ndim; i++)
-    chunk[i] = swap ? chunk_dim[chunk_ndim-1-i] : chunk_dim[i];
   errcode = ADFH_ERR_CHUNK;
-  if (H5Pset_chunk(dcpl, chunk_ndim, chunk) < 0) goto error;
+  if (chunk_ndim == 0)
+    chunk_dimensions(ndims, dims, type_size, ADFH_CHUNK_BYTES, chunk);
+  else {
+    if (chunk_ndim != ndims) goto error;
+    /* the extents are in CGNS index order, like dim_vals; HDF5 needs
+       them no larger than the dataset */
+    chunk_bytes = (hsize_t)type_size;
+    for (i = 0; i < ndims; i++) {
+      chunk[i] = swap ? chunk_dim[ndims-1-i] : chunk_dim[i];
+      if (chunk[i] > dims[i]) chunk[i] = dims[i];
+      chunk_bytes *= chunk[i];
+    }
+    /* HDF5 limits a chunk to less than 4 GiB */
+    if (chunk_bytes >= ((hsize_t)1 << 32)) goto error;
+  }
+  if (H5Pset_chunk(dcpl, ndims, chunk) < 0) goto error;
   if (filter_id == ADFH_CONFIG_HDF5_FILTER_NONE) return dcpl;
 
   errcode = ADFH_ERR_FILTER;

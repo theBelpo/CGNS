@@ -291,15 +291,21 @@
  * \brief Sets the HDF5 chunk shape of the datasets written next. `value` is
  * a `cgsize_t` array (Fortran: `CGSIZE_T`): the number of dimensions followed
  * by the chunk extents, in the index order of CGNS dimensions (first index
- * varying fastest, as for zone sizes). A number of dimensions of 0, or `CG_CHUNK_NONE`,
- * disables chunking. See also cg_set_chunk().
+ * varying fastest, as for zone sizes). Extents larger than a dataset are reduced
+ * to its size; a dataset with a different number of dimensions, or a chunk of
+ * 4 GiB or more, cannot be written. Small metadata stored compact (under 64 KiB)
+ * are not chunked.
+ * A number of dimensions of 0, or `CG_CHUNK_NONE`, disables chunking. See also
+ * cg_set_chunk().
 */
 #define CG_CONFIG_HDF5_CHUNK            211
 /**
  * \ingroup CGNSInternals_FNC_CG_CONFIG
- * \brief Sets the HDF5 filter of the chunked datasets written next. `value`
+ * \brief Sets the HDF5 filter of the datasets written next. `value`
  * is a `cgfilter_t` (Fortran: `CGFILTER_T`); `CG_FILTER_NONE` disables
- * filtering. The filter must be able to write in the HDF5 library in use. In
+ * filtering. Without a chunk shape (see #CG_CONFIG_HDF5_CHUNK), datasets of
+ * 64 KiB or more are filtered in chunks of about 1 MiB, and smaller ones are not
+ * filtered. The filter must be able to write in the HDF5 library in use. In
  * parallel, filtered datasets are written only with collective I/O.
  * See also cg_set_filter().
 */
