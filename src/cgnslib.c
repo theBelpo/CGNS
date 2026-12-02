@@ -140,6 +140,8 @@ freely, subject to the following restrictions:
 /* to determine default file type */
 #if CG_BUILD_HDF5
 # include "hdf5.h"
+# include "cgio_internal_type.h"
+extern cgns_io_ctx_t ctx_cgio; /* located in cgns_io.c */
 #endif
 
 /* fix for unresolved reference to __ftol2 when using VC7 with VC6 libs */
@@ -360,15 +362,6 @@ const char * AverageInterfaceTypeName[NofValidAverageInterfaceTypes] =
 int n_open = 0;
 int cgns_file_size = 0;
 int file_number_offset = 0;
-int VersionList[] = {5000, 4500, 4400, 4300, 4200,
-                     4110, 4100, 4000,
-                     3210, 3200,
-                     3140, 3130, 3110, 3100,
-                     3080, 3000,
-                     2550, 2540, 2530, 2520, 2510, 2500,
-                     2460, 2420, 2400,
-                     2300, 2200, 2100, 2000, 1270, 1200, 1100, 1050};
-#define nVersions ((int)(sizeof(VersionList)/sizeof(int)))
 
 #ifdef DEBUG_HDF5_OBJECTS_CLOSE
 void objlist_status(char *tag)
@@ -449,49 +442,11 @@ int cg_is_cgns(const char *filename, int *file_type)
     return ierr ? CG_ERROR : CG_OK;
 }
 
-/**
- * \ingroup CGNSFile
- *
- * \brief Open a CGNS file.
- *
- * \param[in]  filename \FILE_filename
- * \param[in]  mode     \FILE_mode
- * \param[out] fn       \FILE_fn
- * \return \ier
- *
- * \details The function cg_open() must always be called first. It opens a CGNS file for
- *          reading and/or writing and returns an index number \e file_number. The index number
- *          serves to identify the CGNS file in subsequent function calls. Several CGNS files
- *          can be opened simultaneously. The current limit on the number of files opened simultaneously
- *          depends on the platform. On an SGI workstation, this limit is set at 100 (parameter
- *          FOPEN_MAX in stdio.h).
- *
- *          The file can be opened in one of the following modes:
- *
- *          |   |   |
- *          |---|---|
- *          |__CG_MODE_READ__ | Read only mode.  |
- *          |__CG_MODE_WRITE__| Write only mode. |
- *          |__CG_MODE_MODIFY__| Reading and/or writing is allowed.|
- *
- *          When the file is opened, if no \e CGNSLibraryVersion_t node is found, a default value
- *          of 1.05 is assumed for the CGNS version number. Note that this corresponds to an old
- *          version of the CGNS standard that doesn't include many data structures supported by
- *          the current standard.
- *
- *          To reduce memory usage and improve execution speed, large arrays such as grid
- *          coordinates or flow solutions are not stored in memory. Instead, only basic
- *          information about the node is kept, while reads and writes of the data are direct to
- *          and from the application's memory. An attempt is made to do the same with
- *          unstructured mesh element data.
- *
- * \note CGNS maintains one-way forward compatibility insofar as any file open and modified by,
- *       for example, version major.minor.patch will be readable with major.minor.patch\b +.
- *       It can't be guaranteed the reverse major.minor.patch\b - compatibility for that file
- *       will be true.
- *
- */
-int cg_open(const char *filename, int mode, int *fn)
+/* Internal implementation of CGNS file opening used by both cg_open() and cgp_open().
+ * The open_parallel parameter controls HDF5 access mode behavior:
+ *   open_parallel=0: Force NATIVE mode (used by cg_open)
+ *   open_parallel=1: Preserve PARALLEL mode set by caller (used by cgp_open) */
+int cgi_open(const char *filename, int mode, int open_parallel, int *fn)
 {
     int cgio, filetype;
     cgsize_t dim_vals;
@@ -519,6 +474,23 @@ int cg_open(const char *filename, int mode, int *fn)
             cgi_error("Unknown opening file mode: %d ??",mode);
             return CG_ERROR;
     }
+
+#if CG_BUILD_HDF5
+    /* Set access mode for this file open based on open_parallel parameter.
+     * If open_parallel=0 (called from cg_open), force NATIVE mode to prevent
+     * direct cg_open() calls in MPI programs from using stale PARALLEL mode
+     * left over from previous cgp_open() calls. (Fix for issue #836)
+     * If open_parallel=1 (called from cgp_open), preserve the PARALLEL mode. */
+#if CG_BUILD_PARALLEL
+    if (!open_parallel) {
+        ctx_cgio.hdf5_access_mode = CGIO_NATIVE_MODE;
+    }
+    /* else: cgp_open() has set PARALLEL mode, keep it for this open */
+#else
+    /* No parallel support, always use NATIVE mode */
+    ctx_cgio.hdf5_access_mode = CGIO_NATIVE_MODE;
+#endif
+#endif
 
     /* Open CGNS file */
     if (cgio_open_file(filename, mode, cgns_filetype, &cgio)) {
@@ -667,6 +639,54 @@ int cg_open(const char *filename, int mode, int *fn)
 /**
  * \ingroup CGNSFile
  *
+ * \brief Open a CGNS file.
+ *
+ * \param[in]  filename \FILE_filename
+ * \param[in]  mode     \FILE_mode
+ * \param[out] fn       \FILE_fn
+ * \return \ier
+ *
+ * \details The function cg_open() must always be called first. It opens a CGNS file for
+ *          reading and/or writing and returns an index number \e file_number. The index number
+ *          serves to identify the CGNS file in subsequent function calls. Several CGNS files
+ *          can be opened simultaneously. The current limit on the number of files opened simultaneously
+ *          depends on the platform. On an SGI workstation, this limit is set at 100 (parameter
+ *          FOPEN_MAX in stdio.h).
+ *
+ *          The file can be opened in one of the following modes:
+ *
+ *          |   |   |
+ *          |---|---|
+ *          |__CG_MODE_READ__ | Read only mode.  |
+ *          |__CG_MODE_WRITE__| Write only mode. |
+ *          |__CG_MODE_MODIFY__| Reading and/or writing is allowed.|
+ *
+ *          When the file is opened, if no \e CGNSLibraryVersion_t node is found, a default value
+ *          of 1.05 is assumed for the CGNS version number. Note that this corresponds to an old
+ *          version of the CGNS standard that doesn't include many data structures supported by
+ *          the current standard.
+ *
+ *          To reduce memory usage and improve execution speed, large arrays such as grid
+ *          coordinates or flow solutions are not stored in memory. Instead, only basic
+ *          information about the node is kept, while reads and writes of the data are direct to
+ *          and from the application's memory. An attempt is made to do the same with
+ *          unstructured mesh element data.
+ *
+ * \note CGNS maintains one-way forward compatibility insofar as any file open and modified by,
+ *       for example, version major.minor.patch will be readable with major.minor.patch\b +.
+ *       It can't be guaranteed the reverse major.minor.patch\b - compatibility for that file
+ *       will be true.
+ *
+ */
+int cg_open(const char *filename, int mode, int *fn)
+{
+    /* Call internal implementation with open_parallel=0 to force NATIVE mode */
+    return cgi_open(filename, mode, 0, fn);
+}
+
+/**
+ * \ingroup CGNSFile
+ *
  * \brief Get CGNS file version.
  *
  * \param[in]  fn      \FILE_fn
@@ -725,20 +745,18 @@ int cg_version(int fn, float *version)
      /* save data */
         *version = *((float *)data);
         free(data);
-        cg->version = (int)(1000.0*(*version)+0.5);
 
-     /* To prevent round-off errors in version number for files of older or current version */
-        temp_version = cg->version;
-     /* cg->version = 0;  Commented for fwd compatibility */
-        for (vers=0; vers<nVersions; vers++) {
-            if (temp_version > (VersionList[vers]-2) &&
-                temp_version < (VersionList[vers]+2)) {
-                cg->version = VersionList[vers];
-                break;
-            }
-        }
-        if (cg->version == 0) {
-            cgi_error("Error:  Unable to determine the version number");
+     /* Convert float to integer with tolerance snapping */
+     /* Multiplies by 1000 and adds 0.5 to handle float jitter (e.g., 3.1999 -> 3200) */
+        cg->version = (int)(1000.0 * (*version) + 0.5);
+
+     /* Snap to nearest 10 to enforce format granularity (e.g., 3.212 -> 3210) */
+     /* This handles cases where the float might be slightly off due to precision */
+        cg->version = ((cg->version + 5) / 10) * 10;
+
+     /* Range validation - reject clearly invalid versions */
+        if (cg->version < 1000 || cg->version > 99990) {
+            cgi_error("Error: Invalid or unsupported CGNS version: %d (%f)", cg->version, *version);
             return CG_ERROR;
         }
 
@@ -7081,7 +7099,7 @@ int cg_elements_general_write(int fn, int B, int Z, int S,
             cgi_error("Error in allocation size for new ParentElements data");
             return CG_ERROR;
         }
-        newelems = (cgsize_t *)malloc((size_t)(cnt * newsize * sizeof(cgsize_t)));
+        newelems = (cgsize_t *)malloc((size_t)cnt * (size_t)newsize * sizeof(cgsize_t));
         if (NULL == newelems) {
             cgi_error("Error allocating new ParentElements data");
             return CG_ERROR;
@@ -7114,6 +7132,13 @@ int cg_elements_general_write(int fn, int B, int Z, int S,
         }
         WRITE_ALL_INT_DATA(2, section->parelem, newelems)
 
+        /* Free parelem buffer and allocate new buffer for parface data (always 2 rows) */
+        free(newelems);
+        newelems = (cgsize_t *)malloc((size_t)(2 * newsize * sizeof(cgsize_t)));
+        if (NULL == newelems) {
+            cgi_error("Error allocating new ParentElementsPosition data");
+            return CG_ERROR;
+        }
         for (n = 0; n < 2*newsize; n++)
             newelems[n] = 0;
         oldelems = (cgsize_t *)section->parface->data;
@@ -7754,8 +7779,15 @@ int cg_poly_elements_general_write(int fn, int B, int Z, int S,
         }
         WRITE_ALL_INT_DATA(2, section->parelem, newelems)
 
-                for (n = 0; n < 2*newsize; n++)
-                newelems[n] = 0;
+        /* Free parelem buffer and allocate new buffer for parface data (always 2 rows) */
+        free(newelems);
+        newelems = (cgsize_t *)malloc((size_t)(2 * newsize * sizeof(cgsize_t)));
+        if (NULL == newelems) {
+            cgi_error("Error allocating new ParentElementsPosition data");
+            return CG_ERROR;
+        }
+        for (n = 0; n < 2*newsize; n++)
+            newelems[n] = 0;
         oldelems = (cgsize_t *)section->parface->data;
         for (num = 0, i = 0; i < 2; i++) {
             j = i * newsize + offset;
@@ -9352,6 +9384,7 @@ int cg_subreg_gcname_write(int fn, int B, int Z, const char *regname, int dimens
     /* save data in file */
 
     zone = cgi_get_zone(cg, B, Z);
+    if (zone==0) return CG_ERROR;
     if (cgi_new_node(zone->id, subreg->name, "ZoneSubRegion_t",
             &subreg->id, "I4", 1, &dim_vals, &subreg->reg_dim))
         return CG_ERROR;
@@ -9702,6 +9735,19 @@ int cg_hole_read(int fn, int B, int Z, int J, cgsize_t *pnts)
     return CG_OK;
 }
 
+/**
+ * \ingroup OversetHoles
+ * \internal
+ *
+ * \brief Get the CGIO node identifier of an overset hole
+ *
+ * \param[in]  fn      \FILE_fn
+ * \param[in]  B       \B_Base
+ * \param[in]  Z       \Z_Zone
+ * \param[in]  J       Overset hole index number, where 1 ≤ J ≤ nholes.
+ * \param[out] hole_id CGIO node identifier for the overset hole.
+ * \return \ier
+ */
 int cg_hole_id(int fn, int B, int Z, int J, double *hole_id)
 {
     cgns_hole *hole;
@@ -10249,7 +10295,7 @@ int cg_conn_write(int fn, int B, int Z,  const char * connectname,
     }
     if (!(ptset_type==CGNS_ENUMV(PointRange) && npnts==2) &&
         !(ptset_type==CGNS_ENUMV(PointList) && npnts>0)) {
-        cgi_error("Invalid input:  npoint=%ld, point set type=%s",
+        cgi_error("Invalid input:  npoint=%" PRIdCGSIZE ", point set type=%s",
                npnts, PointSetTypeName[ptset_type]);
         return CG_ERROR;
     }
@@ -10738,6 +10784,7 @@ int cg_1to1_read_global(int fn, int B, char **connectname, char **zonename,
 
     for (Z=1; Z<=base->nzones; Z++) {
         zone = cgi_get_zone(cg, B, Z);
+        if (zone==0) return CG_ERROR;
         if (zone->type==CGNS_ENUMV( Unstructured )) {
             cgi_error("GridConnectivity1to1 is only applicable to structured zones.");
             return CG_ERROR;
@@ -10773,6 +10820,19 @@ int cg_1to1_read_global(int fn, int B, char **connectname, char **zonename,
     return CG_OK;
 }
 
+/**
+ * \ingroup OneToOneConnectivity
+ * \internal
+ *
+ * \brief Get the CGIO node identifier of a 1-to-1 interface
+ *
+ * \param[in]  fn       \FILE_fn
+ * \param[in]  B        \B_Base
+ * \param[in]  Z        \Z_Zone
+ * \param[in]  J        Interface index number, where 1 ≤ J ≤ n1to1.
+ * \param[out] one21_id CGIO node identifier for the 1-to-1 interface.
+ * \return \ier
+ */
 int cg_1to1_id(int fn, int B, int Z, int J, double *one21_id)
 {
     cgns_1to1 *one21;
@@ -10849,11 +10909,11 @@ int cg_1to1_write(int fn, int B, int Z, const char * connectname,
     index_dim = zone->index_dim;
     for (i=0; i<index_dim; i++) {   /* can't check donorrange because it may not yet be written */
         if (range[i]<=0 || range[i+index_dim]>zone->nijk[i]) {
-            cgi_error("Invalid input range:  %ld->%ld",range[i], range[i+index_dim]);
+            cgi_error("Invalid input range:  %" PRIdCGSIZE "->%" PRIdCGSIZE, range[i], range[i+index_dim]);
             return CG_ERROR;
         }
         if (abs(transform[i])>index_dim) {
-            cgi_error("Invalid transformation index: %d.  The indices must all be between 1 and %ld",i, index_dim);
+            cgi_error("Invalid transformation index: %d.  The indices must all be between 1 and %" PRIdCGSIZE, i, index_dim);
             return CG_ERROR;
         }
         if (transform[i] != 0) {
@@ -10862,7 +10922,7 @@ int cg_1to1_write(int fn, int B, int Z, const char * connectname,
         dr = range[i+index_dim] - range[i];
         ddr = donor_range[j+index_dim] - donor_range[j];
         if (dr != ddr && dr != -ddr) {
-                cgi_error("Invalid input:  range = %ld->%ld and donor_range = %ld->%ld",
+                cgi_error("Invalid input:  range = %" PRIdCGSIZE "->%" PRIdCGSIZE " and donor_range = %" PRIdCGSIZE "->%" PRIdCGSIZE,
                 range[i], range[i+index_dim], donor_range[j], donor_range[j+index_dim]);
                 return CG_ERROR;
             }
@@ -11135,6 +11195,19 @@ int cg_boco_read(int fn, int B, int Z, int BC, cgsize_t *pnts, void *NormalList)
     return CG_OK;
 }
 
+/**
+ * \ingroup BoundaryConditionType
+ * \internal
+ *
+ * \brief Get the CGIO node identifier of a boundary condition
+ *
+ * \param[in]  fn      \FILE_fn
+ * \param[in]  B       \B_Base
+ * \param[in]  Z       \Z_Zone
+ * \param[in]  BC      \BC
+ * \param[out] boco_id CGIO node identifier for the boundary condition.
+ * \return \ier
+ */
 int cg_boco_id(int fn, int B, int Z, int BC, double *boco_id)
 {
     cgns_boco *boco;
@@ -11276,7 +11349,7 @@ int cg_boco_write(int fn, int B, int Z, const char * boconame,
           ptype == CGNS_ENUMV(ElementList)) && npnts <= 0) ||
         ((ptype == CGNS_ENUMV(PointRange) ||
           ptype == CGNS_ENUMV(ElementRange)) && npnts != 2)) {
-        cgi_error("Invalid input:  npoint=%ld, point set type=%s",
+        cgi_error("Invalid input:  npoint=%" PRIdCGSIZE ", point set type=%s",
                    npnts, PointSetTypeName[ptype]);
         return CG_ERROR;
     }
@@ -14883,6 +14956,7 @@ int cg_particle_sol_size(int fn, int B, int P, int S, cgsize_t *size)
 
    if (sol->ptset == NULL) {
       cgns_pzone *pzone = cgi_get_particle(cg, B, P);
+       if (pzone==0) return CG_ERROR;
        *size = pzone->nparticles;
    } else {
        *size = sol->ptset->size_of_patch;
@@ -17166,7 +17240,7 @@ int cg_particle_governing_write(CGNS_ENUMT(ParticleGoverningEquationsType_t) Par
  *                                 LinearSpringDashpot, Pair, HertzMindlin, HertzKuwabaraKono, ORourke, Stochastic, NonStochastic, NTC
  *	ParticleBreakupModel_t		     CG_Null, CG_UserDefined, KelvinHelmholtz, KelvinHelmholtzACT, RayleighTaylor,
  *                                 KelvinHelmholtzRayleighTaylor, ReitzKHRT, TAB, ETAB, LISA, SHF, PilchErdman, ReitzDiwakar
- *	ParticleForceModel_t		        CG_Null, CG_UserDefined, Sphere, NonShpere, Tracer, BeetstraVanDerHoefKuipers, Ergun,
+ *	ParticleForceModel_t		        CG_Null, CG_UserDefined, Sphere, NonSphere, Tracer, BeetstraVanDerHoefKuipers, Ergun,
  *                                 CliftGrace, Gidaspow, HaiderLevenspiel, PlessisMasliyah, SyamlalOBrien, SaffmanMei,
  *                                 TennetiGargSubramaniam, Tomiyama, Stokes, StokesCunningham, WenYu
  *	ParticleWallInteractionModel_t  CG_Null, CG_UserDefined, Linear, NonLinear, HardSphere, SoftSphere,
@@ -17211,7 +17285,7 @@ int cg_particle_model_read(const char *ModelLabel, CGNS_ENUMT(ParticleModelType_
  *                                 Pair, HertzMindlin, HertzKuwabaraKono, ORourke, Stochastic, NonStochastic, NTC
  *	ParticleBreakupModel_t		     CG_Null, CG_UserDefined, KelvinHelmholtz, KelvinHelmholtzACT, RayleighTaylor,
  *                                 KelvinHelmholtzRayleighTaylor, ReitzKHRT, TAB, ETAB, LISA, SHF, PilchErdman, ReitzDiwakar
- *	ParticleForceModel_t		        CG_Null, CG_UserDefined, Sphere, NonShpere, Tracer, BeetstraVanDerHoefKuipers, Ergun,
+ *	ParticleForceModel_t		        CG_Null, CG_UserDefined, Sphere, NonSphere, Tracer, BeetstraVanDerHoefKuipers, Ergun,
  *                                 CliftGrace, Gidaspow, HaiderLevenspiel, PlessisMasliyah, SyamlalOBrien, SaffmanMei,
  *                                 TennetiGargSubramaniam, Tomiyama, Stokes, StokesCunningham, WenYu
  *	ParticleWallInteractionModel_t  CG_Null, CG_UserDefined, Linear, NonLinear, HardSphere, SoftSphere,
@@ -17750,7 +17824,7 @@ int cg_array_write(const char * ArrayName, CGNS_ENUMT(DataType_t) DataType,
     }
     for (n=0; n<DataDimension; n++) {
         if (DimensionVector[n]<=0) {
-            cgi_error("Invalid array size: %ld",DimensionVector[n]);
+            cgi_error("Invalid array size: %" PRIdCGSIZE, DimensionVector[n]);
             return CG_ERROR;
         }
     }
@@ -17866,7 +17940,7 @@ int cg_array_general_write(const char *arrayname,
 
     for (n=0; n<s_numdim; n++) {
         if (s_dimvals[n] < 1) {
-            cgi_error("Invalid array dimension for file: %ld", s_dimvals[n]);
+            cgi_error("Invalid array dimension for file: %" PRIdCGSIZE, s_dimvals[n]);
             return CG_ERROR;
         }
     }
@@ -19970,20 +20044,20 @@ int cg_ptset_write(CGNS_ENUMT(PointSetType_t) ptset_type, cgsize_t npnts,
 
      /* verify input */
     if(npnts == 0 || pnts == NULL) {
-    cgi_error("Invalid input:  npoint=%ld, point set type=%s",
+    cgi_error("Invalid input:  npoint=%" PRIdCGSIZE ", point set type=%s",
                    npnts, PointSetTypeName[ptset_type]);
         return CG_ERROR;
     }
 
     if (ptset_type == CGNS_ENUMV(PointList)) {
         if (npnts <= 0) {
-            cgi_error("Invalid input:  npoint=%ld, point set type=%s",
+            cgi_error("Invalid input:  npoint=%" PRIdCGSIZE ", point set type=%s",
                    npnts, PointSetTypeName[ptset_type]);
             return CG_ERROR;
         }
     } else if (ptset_type == CGNS_ENUMV(PointRange)) {
         if (npnts != 2) {
-            cgi_error("Invalid input:  npoint=%ld, point set type=%s",
+            cgi_error("Invalid input:  npoint=%" PRIdCGSIZE ", point set type=%s",
                    npnts, PointSetTypeName[ptset_type]);
             return CG_ERROR;
         }

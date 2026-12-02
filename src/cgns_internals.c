@@ -109,6 +109,12 @@ int cgi_read()
     int b;
     double *id;
 
+    /* Retrieve the Root Node ID from the open file handle (cg->cgio) */
+    if (cgio_get_root_id(cg->cgio, &cg->rootid)) {
+        cgi_error("Error getting root ID");
+        return CG_ERROR;
+    }
+
      /* get number of CGNSBase_t nodes and their ID */
     if (cgi_get_nodes(cg->rootid, "CGNSBase_t", &cg->nbases, &id)) return CG_ERROR;
 
@@ -234,6 +240,7 @@ int cgi_read_all_base_children(double base_id, int* nnodes, _childnode_t** child
     if (cgio_children_ids(cg->cgio, base_id, 1, nchildren,
         &len, idlist)) {
         cg_io_error("cgio_children_ids");
+        CGNS_FREE(idlist);
         return CG_ERROR;
     }
     if (len != nchildren) {
@@ -247,6 +254,8 @@ int cgi_read_all_base_children(double base_id, int* nnodes, _childnode_t** child
         /* Get the node label */
         if (cgio_get_label(cg->cgio, idlist[n], nodelabel)) {
             cg_io_error("cgio_get_label");
+            CGNS_FREE(idlist);
+            CGNS_FREE(childlist);
             return CG_ERROR;
         }
         childlist[n].type = get_base_label_type_as_enum(nodelabel);
@@ -259,6 +268,8 @@ int cgi_read_all_base_children(double base_id, int* nnodes, _childnode_t** child
             /* Get also the node name */
             if (cgio_get_name(cg->cgio, idlist[n], childlist[nid].name)) {
                 cg_io_error("cgio_get_name");
+                CGNS_FREE(idlist);
+                CGNS_FREE(childlist);
                 return CG_ERROR;
             }
             nid++;
@@ -295,7 +306,7 @@ int cgi_read_user_data_from_list(int in_link, _childnode_t* nodelist, int nnodes
     if (error) { \
         for (m = 0; m < NofBaseLabel; m++) { \
             if (childbylabel[m] == NULL) continue; \
-            CGNS_FREE(childbylabel[m]) \
+            CGNS_FREE(childbylabel[m]); \
         } \
         return CG_ERROR; \
     }
@@ -305,7 +316,7 @@ int cgi_read_base(cgns_base *base)
     char_33 data_type;
     int ndim, *index;
     int n, m;
-    void *vdata;
+    void *vdata = NULL;
     cgsize_t dim_vals[12];
     int nchildren;
     _childnode_t* childlist = NULL;
@@ -323,7 +334,11 @@ int cgi_read_base(cgns_base *base)
         cgi_error("Error reading base");
         return CG_ERROR;
     }
-    index = (int *)vdata;
+
+    if ( (index = (int *)vdata) == NULL) {
+        cgi_error("Base dimension data missing");
+        return CG_ERROR;
+    }
 
      /* check data type */
     if (strcmp(data_type,"I4")!=0) {
@@ -340,7 +355,18 @@ int cgi_read_base(cgns_base *base)
         base->cell_dim = base->phys_dim = index[0];
     } else {
         base->cell_dim = index[0];
-        base->phys_dim = index[1];
+
+        /* Check if there is a second dimension value before accessing it */
+        if (dim_vals[0] >= 2) {
+            base->phys_dim = index[1];
+        } else {
+            /* 
+             * Fallback for transitional versions (1050 < version < 1100).
+             * These files may only contain 1 value. In this case, 
+             * PhysicalDimension defaults to CellDimension.
+             */ 
+            base->phys_dim = base->cell_dim;
+        }
     }
     CGNS_FREE(vdata);
 
@@ -491,7 +517,7 @@ int cgi_read_base(cgns_base *base)
 
     for (m = 0; m < NofBaseLabel; m++) {
         if (childbylabel[m] == NULL) continue;
-        CGNS_FREE(childbylabel[m])
+        CGNS_FREE(childbylabel[m]);
     }
     /* read zones */
     for (n = 0; n < base->nzones; n++) {
@@ -648,7 +674,7 @@ int cgi_read_zone(cgns_zone *zone)
         for (n = 0; n < zone->nfamname; n++) {
             zone->famname[n].id = id[n];
             if (cgi_read_string(id[n], zone->famname[n].name, &fam)) return CG_ERROR;
-            strncpy(zone->famname[n].family, fam, (CG_MAX_GOTO_DEPTH*(CGIO_MAX_NAME_LENGTH+1)));
+            snprintf(zone->famname[n].family, CG_FULL_PATH_BUFFER_SIZE, "%s", fam);
             CGNS_FREE(fam);
         }
         CGNS_FREE(id);
@@ -737,7 +763,7 @@ int cgi_read_family(cgns_family *family) /* ** FAMILY TREE ** */
         for (n = 0; n < family->nfamname; n++) {
             family->famname[n].id = id[n];
             if (cgi_read_string(id[n], family->famname[n].name, &fam)) return CG_ERROR;
-            strncpy(family->famname[n].family, fam,(CG_MAX_GOTO_DEPTH*(CGIO_MAX_NAME_LENGTH+1)));
+            snprintf(family->famname[n].family, CG_FULL_PATH_BUFFER_SIZE, "%s", fam);
             CGNS_FREE(fam);
         }
         CGNS_FREE(id);
@@ -1018,10 +1044,7 @@ int cgi_read_family_name(int in_link, double parent_id, char_33 parent_name,
 
          /* FamilyName in data field of the ADF node */
             if (cgi_read_string(id[0], NodeName, &FamilyName)) return CG_ERROR;
-            if (strlen(FamilyName) > (CG_MAX_GOTO_DEPTH*(CGIO_MAX_NAME_LENGTH+1))) {
-                FamilyName[(CG_MAX_GOTO_DEPTH*(CGIO_MAX_NAME_LENGTH+1))]='\0'; /* ** FAMILY TREE ** */
-            }
-            strcpy(family_name, FamilyName);
+            snprintf(family_name, CG_FULL_PATH_BUFFER_SIZE, "%s", FamilyName);
             if (FamilyName) CGNS_FREE(FamilyName);
 
         } else {
@@ -1946,7 +1969,7 @@ int cgi_read_1to1(cgns_1to1 *one21)
 
      /* get donor name */
     if (cgi_read_string(one21->id, one21->name, &string_data)) return CG_ERROR;
-    strcpy(one21->donor, string_data);
+    snprintf(one21->donor, CG_FULL_PATH_BUFFER_SIZE, "%s", string_data);
     CGNS_FREE(string_data);
 
      /* get ADF-ID of point sets for donor and receiver */
@@ -2097,7 +2120,7 @@ int cgi_read_conn(cgns_conn *conn)
      /* get donor name */
     if (cgi_read_string(conn->id, conn->name, &string_data)) return CG_ERROR;
     if (cgi_check_strlen(string_data)) return CG_ERROR;
-    strcpy(conn->donor, string_data);
+    snprintf(conn->donor, CGIO_MAX_NAME_LENGTH+1, "%s", string_data);
     CGNS_FREE(string_data);
 
      /* GridLocation */
@@ -2747,7 +2770,7 @@ int cgi_read_boco(cgns_boco *boco)
         for (n = 0; n < boco->nfamname; n++) {
             boco->famname[n].id = id[n];
             if (cgi_read_string(id[n], boco->famname[n].name, &fam)) return CG_ERROR;
-            strncpy(boco->famname[n].family, fam, (CG_MAX_GOTO_DEPTH*(CGIO_MAX_NAME_LENGTH+1)));
+            snprintf(boco->famname[n].family, CG_FULL_PATH_BUFFER_SIZE, "%s", fam);
             CGNS_FREE(fam);
         }
         CGNS_FREE(id);
@@ -6538,6 +6561,11 @@ int cgi_read_subregion(int in_link, double parent_id, int *nsubreg,
                 if (cgi_read_string(idi[i], name, &text)) return CG_ERROR;
                 if (strcmp(name, "BCRegionName") &&
                     strcmp(name, "GridConnectivityRegionName")) {
+                    if (j >= ndescr) {
+                        cgi_error("Descriptor count mismatch in ZoneSubRegion");
+                        CGNS_FREE(text);
+                        return CG_ERROR;
+                    }
                     reg[n].descr[j].id = idi[i];
                     reg[n].descr[j].link = cgi_read_link(idi[i]);
                     reg[n].descr[j].in_link = in_link;
@@ -6861,7 +6889,7 @@ int cgi_read_particle(cgns_pzone *pzone)
        for (n = 0; n < pzone->nfamname; n++) {
            pzone->famname[n].id = id[n];
            if (cgi_read_string(id[n], pzone->famname[n].name, &fam)) return CG_ERROR;
-           strncpy(pzone->famname[n].family, fam, (CG_MAX_GOTO_DEPTH*(CGIO_MAX_NAME_LENGTH+1)));
+           snprintf(pzone->famname[n].family, CG_FULL_PATH_BUFFER_SIZE, "%s", fam);
            CGNS_FREE(fam);
        }
        CGNS_FREE(id);
@@ -10560,7 +10588,7 @@ int cgi_array_general_write(
     const int access_full_range =
         (s_access_full_range == 1) && (m_access_full_range == 1);
 
-    cgns_array *array;
+    cgns_array *array = NULL;
 
      /* check for existing array */
     int have_dup = 0;
@@ -15062,6 +15090,7 @@ int *cgi_diffusion_address(int local_mode, int *ier)
             CGNS_FREE(id);
         }
         CGNS_FREE(diffusion_model);
+        return CG_OK;
     }
     return diffusion_model;
 }
@@ -17257,7 +17286,7 @@ void cgi_free_particle(cgns_pzone *pzone)
    }
    if (pzone->nintegrals) {
        for (n=0; n<pzone->nintegrals; n++)
-            cgi_free_integral(pzone->integral);
+            cgi_free_integral(&pzone->integral[n]);
        CGNS_FREE(pzone->integral);
    }
    if (pzone->state) {
@@ -17279,7 +17308,7 @@ void cgi_free_particle(cgns_pzone *pzone)
    if (pzone->nuser_data) {
       for (n=0; n<pzone->nuser_data; n++)
            cgi_free_user_data(&pzone->user_data[n]);
-      CGNS_FREE(pzone->user_data)
+      CGNS_FREE(pzone->user_data);
    }
 }
 

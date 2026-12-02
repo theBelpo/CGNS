@@ -32,6 +32,7 @@ endif ()
 
 set(C_PTESTS_LIST
 	pcgns_ctest
+	test_multisets
 	cexample
 	benchmark
 	benchmark_hdf5
@@ -44,6 +45,7 @@ set(C_PTESTS_LIST
 	test_zone
 	test_general_readwrite
 	test_poly_unstructured
+	test_mixed_par_ser
 	thesis_benchmark)
 
 #
@@ -57,17 +59,29 @@ foreach(TGTNAME ${C_PTESTS_LIST})
   add_test_exe(${TGTNAME})
 endforeach()
 
+if (HDF5_VERSION VERSION_GREATER_EQUAL "2.0.0")
+  add_executable(pcgns_unicode_test pcgns_unicode_test.c)
+  target_link_libraries(pcgns_unicode_test PRIVATE ${PTESTS_LK_LIBS})
+  # Embed UTF-8 active code page manifest on Windows so that MPI_File_open
+  # (which uses ANSI file APIs) can handle UTF-8 filenames.
+  if (WIN32)
+    target_sources(pcgns_unicode_test PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/pcgns_unicode_test.manifest)
+  endif()
+endif()
+
 if (CGNS_ENABLE_FORTRAN AND HAVE_FORTRAN_2003)
   set(FORTRAN_PTESTS_LIST
     pcgns_ftest
     fexample
     benchmark_hdf5_f90
-    test_mixed_par_ser
+    test_mixed_par_ser_f90
     test_unstruc_quad_f90
     test_poly_unstructured_f90
     test_general_wrappers_f90
+    ftest_zone
   )
-  add_library(test_utilsf OBJECT ${CMAKE_SOURCE_DIR}/src/tests/utilsf.F90)
+  add_library(test_utilsf STATIC ${CMAKE_SOURCE_DIR}/src/tests/utilsf.F90)
 
   function (add_fortran_exe file)
     add_executable (${file} ${file}.F90)
@@ -82,25 +96,23 @@ endif ()
 # Add the tests so that cmake can find them
 if (CGNS_ENABLE_TESTS)
   foreach(TEST_NAME ${C_PTESTS_LIST})
-    if ( ${TEST_NAME} STREQUAL "benchmark_hdf5" )
-      add_test(NAME test-${TEST_NAME}
-        COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} "2"
-	${MPIEXEC_PREFLAGS} $<TARGET_FILE:${TEST_NAME}> ${MPIEXEC_POSTFLAGS})
-
-      add_test(NAME test-${TEST_NAME}-compression
-        COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} "2"
-	${MPIEXEC_PREFLAGS} $<TARGET_FILE:${TEST_NAME}> ${MPIEXEC_POSTFLAGS} ${GZIP})
-
-    else ()
-      add_test(NAME test-${TEST_NAME}
-        COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} "2"
-	${MPIEXEC_PREFLAGS} $<TARGET_FILE:${TEST_NAME}> ${MPIEXEC_POSTFLAGS})
-    endif ()
+    add_test(NAME test-${TEST_NAME}
+             COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} "4"
+	     ${MPIEXEC_PREFLAGS} $<TARGET_FILE:${TEST_NAME}> ${MPIEXEC_POSTFLAGS})
   endforeach()
+  # benchmark_hdf5 once more with gzip compression
+  add_test(NAME test-benchmark_hdf5-compression
+           COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} "4"
+	   ${MPIEXEC_PREFLAGS} $<TARGET_FILE:benchmark_hdf5> ${MPIEXEC_POSTFLAGS} ${GZIP})
+  if (HDF5_VERSION VERSION_GREATER_EQUAL "2.0.0")
+    add_test(NAME test-pcgns_unicode_test
+             COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} "2"
+	     ${MPIEXEC_PREFLAGS} $<TARGET_FILE:pcgns_unicode_test> ${MPIEXEC_POSTFLAGS})
+  endif()
   if (CGNS_ENABLE_FORTRAN  AND HAVE_FORTRAN_2003)
     foreach(TEST_NAME ${FORTRAN_PTESTS_LIST})
 	    add_test(NAME test-${TEST_NAME}
-		     COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} "2"
+		     COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} "4"
                      ${MPIEXEC_PREFLAGS} $<TARGET_FILE:${TEST_NAME}> ${MPIEXEC_POSTFLAGS})
     endforeach()
   endif ()

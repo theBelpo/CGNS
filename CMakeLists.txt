@@ -23,10 +23,13 @@ project("cgns" C)
 
 include(GNUInstallDirs)
 
-# Determine CGNS_VERSION from src/cgnslib.h for 
-file (READ ${PROJECT_SOURCE_DIR}/src/cgnslib.h _cgnslib_h_contents)
-string (REGEX REPLACE ".*#define[ \t]+CGNS_DOTVERS[ \t]+([0-9]*)\\.([0-9])[0-9]*.*$"
-    "\\1.\\2" CGNS_VERSION ${_cgnslib_h_contents})
+# Determine CGNS_VERSION from src/cgns_version.h
+file (READ ${PROJECT_SOURCE_DIR}/src/cgns_version.h _cgnslib_h_contents)
+string (REGEX MATCH "#define[ \t]+CGNS_VERSION_MAJOR[ \t]+([0-9]+)" _ ${_cgnslib_h_contents})
+set (_CGNS_MAJOR ${CMAKE_MATCH_1})
+string (REGEX MATCH "#define[ \t]+CGNS_VERSION_MINOR[ \t]+([0-9]+)" _ ${_cgnslib_h_contents})
+set (_CGNS_MINOR ${CMAKE_MATCH_1})
+set (CGNS_VERSION "${_CGNS_MAJOR}.${_CGNS_MINOR}")
 
 set(CGNS_PACKAGE "cgns")
 set(CGNS_PACKAGE_NAME "CGNS")
@@ -88,9 +91,9 @@ if(WIN32)
   set(tools_install_suffix "")
 endif()
 
-set(CGNS_INSTALL_TOOLS_BINDIR "${CMAKE_INSTALL_BINDIR}${install_suffix}" CACHE PATH
+set(CGNS_INSTALL_TOOLS_BINDIR "${CMAKE_INSTALL_BINDIR}${tools_install_suffix}" CACHE PATH
     "CGNS: tools binary install location")
-set(CGNS_INSTALL_TOOLS_DATADIR "${CMAKE_INSTALL_DATADIR}${install_suffix}" CACHE PATH
+set(CGNS_INSTALL_TOOLS_DATADIR "${CMAKE_INSTALL_DATADIR}${tools_install_suffix}" CACHE PATH
     "CGNS: arch independent tools data install location")
 
 set(CGNS_BUILD_SHARED "ON" CACHE BOOL "Build a shared version of the library")
@@ -321,16 +324,90 @@ if (CGNS_ENABLE_HDF5)
   endif ()
 
   set(HDF5_NEED_ZLIB "OFF" CACHE BOOL "Does the HDF5 library require linking to zlib?")
-  if(HDF5_NEED_ZLIB)
-    find_library(ZLIB_LIBRARY z)
+  if (HDF5_NEED_ZLIB)
+    # Find ZLIB package to create ZLIB::ZLIB target for modern CMake compatibility.
+    # Use MODULE mode first since FindZLIB always creates ZLIB::ZLIB, whereas
+    # config-mode (ZLIBConfig.cmake) may export different target names.
+    find_package(ZLIB MODULE QUIET)
+    if (NOT ZLIB_FOUND)
+      find_package(ZLIB CONFIG QUIET)
+    endif ()
+    # Fallback to finding the library directly if find_package failed.
+    # Note: do not FATAL_ERROR here — ZLIB may be bundled with HDF5 (on any
+    # platform when HDF5 is built with CMake). The auto-detection from HDF5's
+    # INTERFACE_LINK_LIBRARIES (further below) will resolve it.
+    if (NOT ZLIB_FOUND)
+      find_library(ZLIB_LIBRARY z)
+    endif ()
     mark_as_advanced(CLEAR ZLIB_LIBRARY)
   else ()
     mark_as_advanced(FORCE ZLIB_LIBRARY)
-  endif()
+  endif ()
 
   set(HDF5_NEED_SZIP "OFF" CACHE BOOL "Does the HDF5 library require linking to szip?")
   if (HDF5_NEED_SZIP)
-    find_library(SZIP_LIBRARY NAMES szip sz)
+    # Try to find libaec package first for modern CMake compatibility
+    find_package(libaec QUIET)
+    if (libaec_FOUND AND TARGET libaec::sz)
+      # Extract library location from the imported target for legacy compatibility.
+      # SZIP_LIBRARY must be a file path (not a target name) because downstream
+      # consumers use it with native_paths(), target_link_libraries(${SZIP_LIBRARY}),
+      # and other contexts that expect a path string.
+      # NOTE: This resolves to a single path at configure time.  On multi-config
+      # generators the build type is not known until build time, so linking the
+      # wrong configuration (e.g. Debug libaec against a Release build) can cause
+      # crashes on Windows due to C runtime mismatches.  Properly handling this
+      # would require generator expressions throughout the build system.
+      get_target_property(_libaec_configs libaec::sz IMPORTED_CONFIGURATIONS)
+
+      set(_chosen_config "")
+      if (_libaec_configs)
+        list(LENGTH _libaec_configs _num_configs)
+
+        # 1. Try to match the current CMAKE_BUILD_TYPE (single-config generator)
+        if (CMAKE_BUILD_TYPE)
+          string(TOUPPER "${CMAKE_BUILD_TYPE}" _build_type_upper)
+          if (_build_type_upper IN_LIST _libaec_configs)
+            set(_chosen_config "${_build_type_upper}")
+          endif ()
+        endif ()
+
+        # 2. Reject multi-config imports we cannot safely resolve
+        if (NOT _chosen_config AND _num_configs GREATER 1)
+          message(WARNING
+            "libaec::sz has multiple imported configurations (${_libaec_configs}) "
+            "and CMAKE_BUILD_TYPE is not set or does not match any of them. "
+            "Cannot safely choose a configuration at configure time. "
+            "Set CMAKE_BUILD_TYPE or provide a single-configuration libaec package.")
+        endif ()
+
+        # 3. Single config available — use it
+        if (NOT _chosen_config AND _num_configs EQUAL 1)
+          list(GET _libaec_configs 0 _chosen_config)
+        endif ()
+
+        if (_chosen_config)
+          get_target_property(_sz_loc libaec::sz IMPORTED_LOCATION_${_chosen_config})
+        endif ()
+      endif ()
+
+      # Fallback to config-agnostic IMPORTED_LOCATION
+      if (NOT _sz_loc)
+        get_target_property(_sz_loc libaec::sz IMPORTED_LOCATION)
+      endif ()
+
+      if (_sz_loc)
+        set(SZIP_LIBRARY "${_sz_loc}" CACHE FILEPATH "Path to szip library" FORCE)
+      endif ()
+      unset(_sz_loc)
+      unset(_libaec_configs)
+      unset(_chosen_config)
+      unset(_build_type_upper)
+    endif ()
+    # Fallback to finding the library directly
+    if (NOT SZIP_LIBRARY)
+      find_library(SZIP_LIBRARY NAMES szip sz)
+    endif ()
     mark_as_advanced(CLEAR SZIP_LIBRARY)
   else ()
     mark_as_advanced(FORCE SZIP_LIBRARY)
@@ -389,29 +466,22 @@ if (CGNS_ENABLE_HDF5)
     # User provided information about HDF5 requirements.
     if (HDF5_NEED_ZLIB)
       set(HDF5_ENABLE_ZLIB_SUPPORT ON)
-      # Next line is ON just not to enter the following find_package(ZLIB)
-      # It is assumed that since we are faking a modern cmake
-      # The package search for ZLIB was done earlier.
+      # HDF5_PACKAGE_EXTLIBS ON prevents the check below from calling find_package(ZLIB)
+      # since we already called it above when HDF5_NEED_ZLIB was set
       set(HDF5_PACKAGE_EXTLIBS ON)
     endif()
     if (HDF5_NEED_SZIP)
       set(HDF5_ENABLE_SZIP_SUPPORT ON)
+      # Same for SZIP - we already attempted find_package(libaec) above
       set(HDF5_PACKAGE_EXTLIBS ON)
     endif()
   endif ()
 
-  # If HDF5 needs ZLIB, but ZLIB is an external package not provided by hdf5
-  # a ZLIB dependency should be added.
-  if (TARGET hdf5-static)
-    if (HDF5_ENABLE_ZLIB_SUPPORT AND NOT HDF5_PACKAGE_EXTLIBS)
-      message(STATUS "hdf5-static target needs ZLIB through an external library")
-      find_package(ZLIB)
-    endif ()
-    if (HDF5_ENABLE_SZIP_SUPPORT AND NOT HDF5_PACKAGE_EXTLIBS)
-      message(STATUS "hdf5-static target needs SZIP through external libraries")
-      find_package(libaec)
-    endif()
-  endif()
+  # Find the compression and crypto libraries the HDF5 target links when
+  # HDF5's own package configuration does not (rules shared with the
+  # installed cgns-config.cmake).
+  include(${CMAKE_CURRENT_SOURCE_DIR}/src/cgns-hdf5-dependencies.cmake)
+  cgns_resolve_hdf5_dependencies(hdf5-${CG_HDF5_LINK_TYPE})
 
 else ()
   mark_as_advanced(FORCE HDF5_NEED_ZLIB HDF5_NEED_SZIP HDF5_NEED_MPI)
