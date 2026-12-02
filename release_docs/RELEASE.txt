@@ -31,6 +31,15 @@ New Features
 
     Library:
     --------
+    - HDF5 chunking and filters for node data (GitHub #468, #603).
+      cg_set_chunk() sets the chunk shape, in CGNS index order; extents
+      larger than an array are reduced to its size. cg_set_filter() adds a
+      filter to an ordered pipeline, as H5Pset_filter does (e.g. shuffle,
+      a compressor, then fletcher32); CG_FILTER_NONE empties it. A filter
+      that cannot be applied is an error, not unfiltered data. Without a
+      chunk shape, filtered arrays of at least 64 KiB get chunks of about
+      1 MiB. cg_configure(CG_CONFIG_HDF5_COMPRESS, level), which previously
+      had no effect, now sets the pipeline to shuffle and deflate.
     - Added test for Unicode (UTF-8) filepath support (CGNS-98/GitHub #494).
       The test verifies creating, reading, and modifying CGNS files with
       non-ASCII characters in directory and filenames, as well as external
@@ -38,6 +47,12 @@ New Features
 
     Parallel Library:
     -----------------
+    - Filtered (e.g. compressed) data can be written in parallel with
+      collective I/O and HDF5 >= 1.10.2. In the cgp_*_data functions,
+      calls that need a datatype conversion, or in which processes address
+      different arrays (e.g. one zone per process), are supported: the
+      data are converted before the write, and such calls are split into
+      one collective HDF5 call per array.
     - Added parallel Unicode (UTF-8) filepath test using cgp_open
       (GitHub #494). Verifies parallel coordinate I/O through paths
       containing non-ASCII characters. Requires HDF5 >= 2.0.0.
@@ -47,6 +62,10 @@ New Features
 
     Fortran Library:
     ----------------
+    - cg_set_chunk_f and cg_set_filter_f, with the type CGFILTER_T and the
+      constants CG_CHUNK_NONE, CG_FILTER_NONE, CG_FILTER_* and
+      CG_CONFIG_HDF5_CHUNK/CG_CONFIG_HDF5_FILTER, give Fortran the HDF5
+      chunking and filters of the C library.
     - BREAKING: The following Fortran parallel data APIs now take
       TYPE(C_PTR) arguments instead of Fortran arrays (CGNS 5.0):
         cgp_coord_write_data_f    / cgp_coord_read_data_f
