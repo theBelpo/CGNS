@@ -3061,6 +3061,73 @@ void ADFH_Get_Dimension_Values(const double  id,
   H5Gclose(hid);
 }
 
+/* -----------------------------------------------------------------
+ * dataset creation property list for node data, copied from the base
+ * list so that no setting carries over to the next dataset.
+ * dims[] is in HDF5 order, reversed from the CGNS index order when
+ * swap is set. The caller closes the list.
+ * ----------------------------------------------------------------- */
+
+static hid_t node_data_dcpl(hid_t hid, int ndims, const hsize_t dims[],
+                            int swap, size_t type_size, int storage_type,
+                            int *err)
+{
+  hsize_t chunk[ADF_MAX_DIMENSIONS];
+  hsize_t nbytes = (hsize_t)type_size;
+  int errcode = ADFH_ERR_DCREATE;
+  hid_t dcpl;
+  int i;
+
+  for (i = 0; i < ndims; i++)
+    nbytes *= dims[i];
+
+  dcpl = H5Pcopy(mta_root->g_propdataset);
+  if (dcpl < 0) {
+    set_error(errcode, err);
+    return dcpl;
+  }
+
+  /* Compact storage has a dataset size limit of 64 KiB */
+  if (storage_type == CGIO_COMPACT && nbytes < CGNS_64KB) {
+    if (H5Pset_layout(dcpl, H5D_COMPACT) < 0) goto error;
+    return dcpl;
+  }
+
+  if (chunk_ndim == 0) {
+    if (H5Pset_layout(dcpl, H5D_CONTIGUOUS) < 0) goto error;
+    return dcpl;
+  }
+
+  /* the chunk extents are in CGNS index order, like dim_vals */
+  for (i = 0; i < chunk_ndim; i++)
+    chunk[i] = swap ? chunk_dim[chunk_ndim-1-i] : chunk_dim[i];
+  errcode = ADFH_ERR_CHUNK;
+  if (H5Pset_chunk(dcpl, chunk_ndim, chunk) < 0) goto error;
+  if (filter_id == ADFH_CONFIG_HDF5_FILTER_NONE) return dcpl;
+
+  errcode = ADFH_ERR_FILTER;
+#if CG_BUILD_PARALLEL
+  {
+    /* with MPI-IO, HDF5 writes filtered datasets only collectively */
+    hid_t fapl = H5Fget_access_plist(get_file_id(hid));
+    hid_t driver_id = H5Pget_driver(fapl);
+    H5Pclose(fapl);
+    if (driver_id == H5FD_MPIO &&
+        ctx_cgio.default_pio_mode == H5FD_MPIO_INDEPENDENT) goto error;
+  }
+#else
+  (void)hid;
+#endif
+  if (H5Pset_filter(dcpl, filter_id, H5Z_FLAG_OPTIONAL,
+                    filter_nparams, filter_params) < 0) goto error;
+  return dcpl;
+
+error:
+  H5Pclose(dcpl);
+  set_error(errcode, err);
+  return -1;
+}
+
 /* ----------------------------------------------------------------- */
 
 void ADFH_Put_Dimension_Information(const double   id,
@@ -3071,12 +3138,10 @@ void ADFH_Put_Dimension_Information(const double   id,
                                     int           *err)
 {
   hid_t hid;
-  hid_t did, tid, sid;
+  hid_t did, tid, sid, dcpl;
   int i, swap = 0;
   hsize_t new_dims[ADF_MAX_DIMENSIONS];
   char new_type[3];
-  hid_t g_propdataset_bk;
-  int filter_set = 0;
 
   to_HDF_ID(id,hid);
 
@@ -3121,15 +3186,6 @@ void ADFH_Put_Dimension_Information(const double   id,
    * in these rare cases.
    */
 
-  if(data_exists(hid)) {
-    ADFH_DEBUG(("ADFH_Put_Dimension_Information unlink [%d]",hid));
-    H5Ldelete(hid, D_DATA, H5P_DEFAULT);
-  }
-
-  if (set_str_att(hid, A_TYPE, new_type, err)) {
-    return;
-  }
-
   /* recreate the data space with the new values */
 
 #ifdef ADFH_FORTRAN_INDEXING
@@ -3147,94 +3203,33 @@ void ADFH_Put_Dimension_Information(const double   id,
   tid = to_HDF_data_type(new_type);
   ADFH_CHECK_HID(tid);
   sid = H5Screate_simple(dims, new_dims, NULL);
-
-  /* better idea? how to guess the right size? */
-#if 0 // MSB
-  if (CompressData >= 0)
-  {
-    H5Pset_deflate(mta_root->g_propdataset, CompressData);
-  }
-
-  this causes a problem with memory allocation. For example,
-  writing an unstructured coordinate array of 5 billion values
-  will result in the HDF5 library trying to allocation 20Gb
-  of memory for the chunk, since the first dimension is 5 billion.
-  We really need to try to do something more intelligent here
-
-  H5Pset_chunk(mta_root->g_propdataset, dims, new_dims);
-#endif
-
-  hssize_t dset_size = H5Sget_select_npoints(sid);
-  size_t dtype_size = H5Tget_size(tid); 
-
-  /* Compact storage has a dataset size limit of 64 KiB */
-  if(HDF5storage_type == CGIO_COMPACT && dset_size*(hssize_t)dtype_size  < (hssize_t)CGNS_64KB)
-    H5Pset_layout(mta_root->g_propdataset, H5D_COMPACT);
-  else{
-    
-    H5Pset_alloc_time(mta_root->g_propdataset, H5D_ALLOC_TIME_EARLY);
-    H5Pset_fill_time(mta_root->g_propdataset, H5D_FILL_TIME_NEVER);
- 
-    if (chunk_ndim != 0 ) {
-      /* the chunk extents are in CGNS index order, like dim_vals */
-      hsize_t h5chunk[ADF_MAX_DIMENSIONS];
-      for (i = 0; i < chunk_ndim; i++)
-        h5chunk[i] = swap ? chunk_dim[chunk_ndim-1-i] : chunk_dim[i];
-      if( H5Pset_chunk(mta_root->g_propdataset, chunk_ndim, h5chunk) < 0 )
-        set_error(ADFH_ERR_CHUNK, err);
-
-      if( filter_id != ADFH_CONFIG_HDF5_FILTER_NONE ) {
-        filter_set = 1;
-
-        /* For Parallel Compression, must be using collective IO */
-#if CG_BUILD_PARALLEL
-        hid_t fid = get_file_id(hid);
-        hid_t fapl = H5Fget_access_plist(fid);
-        hid_t driver_id = H5Pget_driver(fapl);
-
-        if (driver_id == H5FD_MPIO) {
-          if( ctx_cgio.default_pio_mode == H5FD_MPIO_INDEPENDENT) {
-            set_error(ADFH_ERR_FILTER, err);
-            return;
-          }
-        }
-        H5Pclose(fapl); /* close the property list */
-#endif
-        /* copy the property because HDF5 does not cancel out filters when
-           using H5Z_FILTER_NONE */
-        g_propdataset_bk = H5Pcopy(mta_root->g_propdataset);
-
-        if( H5Pset_filter(mta_root->g_propdataset, filter_id,
-                          H5Z_FLAG_OPTIONAL,
-                          filter_nparams, filter_params) < 0) {
-          set_error(ADFH_ERR_FILTER, err);
-          return;
-        }
-
-      }
-    }
-    else {
-      H5Pset_layout(mta_root->g_propdataset, H5D_CONTIGUOUS);
-    }
-  }
-
   ADFH_CHECK_HID(sid);
-  did = H5Dcreate2(hid, D_DATA, tid, sid,
-                   H5P_DEFAULT, mta_root->g_propdataset, H5P_DEFAULT);
-/*  H5Eprint1(stdout);*/
+  dcpl = node_data_dcpl(hid, dims, new_dims, swap, H5Tget_size(tid),
+                        HDF5storage_type, err);
+  if (dcpl < 0) {
+    H5Sclose(sid);
+    H5Tclose(tid);
+    return;
+  }
+
+  /* replace the old data only once the new one can be created */
+  if(data_exists(hid)) {
+    ADFH_DEBUG(("ADFH_Put_Dimension_Information unlink [%d]",hid));
+    H5Ldelete(hid, D_DATA, H5P_DEFAULT);
+  }
+  if (set_str_att(hid, A_TYPE, new_type, err)) {
+    H5Pclose(dcpl);
+    H5Sclose(sid);
+    H5Tclose(tid);
+    return;
+  }
+
+  did = H5Dcreate2(hid, D_DATA, tid, sid, H5P_DEFAULT, dcpl, H5P_DEFAULT);
   ADFH_CHECK_HID(did);
 
+  H5Pclose(dcpl);
   H5Sclose(sid);
   H5Tclose(tid);
-
-  hid_t dset2;
-
-  if( filter_set == 1 ) {
-     mta_root->g_propdataset = H5Pcopy(g_propdataset_bk);
-     H5Pclose(g_propdataset_bk);
-     /* This should work, but it does not */
-     /* H5Pset_filter(mta_root->g_propdataset, H5Z_FILTER_NONE, H5Z_FLAG_OPTIONAL, (size_t)0, NULL); */
-  }
 
   if (did < 0)
     set_error(ADFH_ERR_DCREATE, err);
